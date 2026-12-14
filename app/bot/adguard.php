@@ -407,10 +407,22 @@ trait BotAdguard
         // The Mini App verifies Telegram initData and issues the cookie nginx requires.
         $domain = $this->getDomain();
         $admin = $this->getAdminHash();
+        $clientId = $this->getPacConf()['adguardkey'] ?? '';
+        $allowed = !empty($this->getAdguard()['dns']['allowed_clients']);
         return [
             'text' => $this->i18n('Menu') . ' -> ' . $this->i18n('ad_title'),
             'data' => [
                 [['text' => $this->i18n('web panel'), 'web_app' => ['url' => "https://$domain/webapp$admin/"]]],
+                [
+                    ['text' => $this->i18n('change password'), 'callback_data' => '/adguardpsswd'],
+                    $this->secretsButton('adguard'),
+                ],
+                [['text' => 'ClientID' . ($clientId !== '' ? ": $clientId" : ''), 'callback_data' => '/setAdguardKey']],
+                [[
+                    'text' => $this->i18n('allowed clients') . ' ' . $this->i18n($allowed ? 'on' : 'off'),
+                    'callback_data' => '/adgAllowed',
+                ]],
+                [['text' => $this->i18n('reset settings'), 'callback_data' => '/adguardreset']],
                 [['text' => $this->i18n('back'), 'callback_data' => '/menu']],
             ],
         ];

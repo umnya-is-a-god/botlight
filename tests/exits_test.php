@@ -8,6 +8,8 @@ class ExitTestBot extends Bot
     public array $xr;
     public array $pacData = ['hashbot' => 'demo', 'transport' => 'Reality', 'domain' => 'vpn.example.org'];
     public array $buttons = [];
+    public array $allowedClients = [];
+    public function getAdguard(): array { return ['dns' => ['allowed_clients' => $this->allowedClients]]; }
     public int $changes = 0;
     public function config(): array { return ['admin' => [1, 2]]; }
     public function getPacConf() { return $this->pacData; }
@@ -77,9 +79,19 @@ $click = function ($value) use ($b) {
 };
 $b->pacData['adminhash'] = bin2hex(random_bytes(16));
 $ad = $b->adguardMenu();
-check('AdGuard Mini App and back only', count($ad['data']) === 2
-    && $ad['data'][0][0]['web_app']['url'] === 'https://vpn.example.org/webapp' . $b->pacData['adminhash'] . '/'
-    && $ad['data'][1][0]['callback_data'] === '/menu' && !str_contains($ad['text'], 'https://'));
+$panel = 'https://vpn.example.org/webapp' . $b->pacData['adminhash'] . '/';
+$controls = array_merge(...$ad['data']);
+check('AdGuard has exactly seven controls', array_map(fn($button) => $button['callback_data'] ?? $button['web_app']['url'], $controls)
+    === [$panel, '/adguardpsswd', '/secrets adguard', '/setAdguardKey', '/adgAllowed', '/adguardreset', '/menu']);
+check('AdGuard no browser link or configured clients', !str_contains($ad['text'], 'https://')
+    && $controls[3]['text'] === 'ClientID' && str_ends_with($controls[4]['text'], $b->i18n('off')));
+$b->pacData['letsencrypt'] = 'letsencrypt';
+$b->pacData['adguardkey'] = 'demo';
+$b->allowedClients = ['demo'];
+$controls = array_merge(...$b->adguardMenu()['data']);
+check('AdGuard Mini App secrets and active clients', $controls[2]['web_app']['url'] === $panel . 'secrets?s=adguard'
+    && $controls[3]['text'] === 'ClientID: demo' && str_ends_with($controls[4]['text'], $b->i18n('on')));
+unset($b->pacData['letsencrypt'], $b->pacData['adguardkey']);
 $old = "camouflage = true\n camouflage_realm = \"old\"\ncamouflage_secret = \"demo\"\n";
 $new = $b->ocservConf($old);
 check('ocserv keeps client URL without browser login', !str_contains($new, 'camouflage_realm')
