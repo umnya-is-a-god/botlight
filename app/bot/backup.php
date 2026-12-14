@@ -355,85 +355,99 @@ trait BotBackup
             $this->answer($this->input['callback_id'], 'error', true);
             $this->send($this->input['chat'], "import stopped, nothing changed:\n" . htmlspecialchars(implode("\n", $problems)));
         } else {
-            // certs
-            if (!empty($json['ssl'])) {
-                $out[] = 'update certificates';
-                $this->update($this->input['chat'], $this->input['message_id'], implode("\n", $out));
-                bot_write('/certs/cert_private', (string) $json['ssl']['private'], 0600);
-                bot_write('/certs/cert_public', (string) $json['ssl']['public'], 0644);
-            }
-            // pac
-            if (!empty($json['pac'])) {
-                $out[] = 'update pac';
-                $this->update($this->input['chat'], $this->input['message_id'], implode("\n", $out));
-                $this->importPac($json['pac']);
-            }
-            // ad
-            if (!empty($json['ad'])) {
-                $out[] = 'update adguard';
-                $this->update($this->input['chat'], $this->input['message_id'], implode("\n", $out));
-                $this->stopAd();
-                $this->saveAdguard($json['ad']);
-                $this->startAd();
-            }
-            // xray
-            if (!empty($json['xray'])) {
-                $out[] = 'update xray';
-                $this->update($this->input['chat'], $this->input['message_id'], implode("\n", $out));
-                $this->restartXray($json['xray']);
-                $this->adguardXrayClients();
-                $this->setUpstreamDomain(($json['pac']['transport'] ?? null) != 'Reality' ? 't' : (($json['pac']['reality']['domain'] ?? null) ?: $json['xray']['inbounds'][0]['streamSettings']['realitySettings']['serverNames'][0]));
-            }
-            // xraystats
-            if (!empty($json['xraystats'])) {
-                $out[] = 'update xray stats';
-                $this->update($this->input['chat'], $this->input['message_id'], implode("\n", $out));
-                // Xray was restarted by this import: what the old process
-                // counted ("session") belongs to the totals now
-                $st = $this->sessionToGlobal((array) $json['xraystats']);
-                unset($st['xray_uptime']);
-                $this->setXrayStats($st);
-            }
-            // ocserv
-            if (!empty($json['oc'])) {
-                $out[] = 'update ocserv';
-                $this->update($this->input['chat'], $this->input['message_id'], implode("\n", $out));
-                bot_write(BOT_DATA . '/ocserv/ocserv.passwd', (string) $json['ocu']);
-                $this->restartOcserv($json['oc']);
-                // the camouflage secret, for the Mini App (as prepare() does)
-                if (preg_match('~^camouflage_secret\s*=\s*"([^"\n]*)"~m', bot_read(BOT_DATA . '/ocserv/ocserv.conf'), $m)) {
-                    $this->setSecret('oc_camouflage', $m[1]);
-                }
-            }
-            if (!empty($json['pac']['domain'])) {
-                $this->setUpstreamDomainOcserv($json['pac']['domain']);
-            }
-            // dnstt
-            if (!empty($json['dnstt'])) {
-                $out[] = 'update dnstt certificates';
-                $this->update($this->input['chat'], $this->input['message_id'], implode("\n", $out));
-                bot_write(BOT_DATA . '/dnstt/server.key', (string) $json['dnstt']['private']);
-                bot_write(BOT_DATA . '/dnstt/server.pub', (string) $json['dnstt']['public'], 0644);
-            }
-            // nginx
-            $out[] = 'reset nginx';
-            $this->update($this->input['chat'], $this->input['message_id'], implode("\n", $out));
-
-            $this->cloakNginx();
-
-            $out[] = "end import";
-            $this->language = ($this->getPacConf()['language'] ?? null) ?: 'en';
-            $this->limit    = ($this->getPacConf()['limitpage'] ?? null) ?: 5;
-            if (empty($file)) {
-                // the log stays as a message of its own, the menu goes back in place
-                $this->send($this->input['chat'], implode("\n", $out));
-                $this->menu();
-            } else {
-                $this->update($this->input['chat'], $this->input['message_id'], implode("\n", $out));
-            }
+            $this->applyBackup($json, !empty($file));
         }
     }
 
+    // Only called after backupProblems(), from the bot and the CLI.
+    public function applyBackup(array $json, bool $local)
+    {
+        // certs
+        if (!empty($json['ssl'])) {
+            $out[] = 'update certificates';
+            $this->update($this->input['chat'], $this->input['message_id'], implode("\n", $out));
+            bot_write('/certs/cert_private', (string) $json['ssl']['private'], 0600);
+            bot_write('/certs/cert_public', (string) $json['ssl']['public'], 0644);
+        }
+        // pac
+        if (!empty($json['pac'])) {
+            $out[] = 'update pac';
+            $this->update($this->input['chat'], $this->input['message_id'], implode("\n", $out));
+            $this->importPac($json['pac']);
+        }
+        // ad
+        if (!empty($json['ad'])) {
+            $out[] = 'update adguard';
+            $this->update($this->input['chat'], $this->input['message_id'], implode("\n", $out));
+            $this->stopAd();
+            $this->saveAdguard($json['ad']);
+            $this->startAd();
+        }
+        // xray
+        if (!empty($json['xray'])) {
+            $out[] = 'update xray';
+            $this->update($this->input['chat'], $this->input['message_id'], implode("\n", $out));
+            if (!$this->restartXray($json['xray'])) {
+                if ($local) {
+                    throw new RuntimeException('xray config rejected');
+                }
+                return;
+            }
+            $this->adguardXrayClients();
+            $this->setUpstreamDomain(($json['pac']['transport'] ?? null) != 'Reality' ? 't' : (($json['pac']['reality']['domain'] ?? null) ?: $json['xray']['inbounds'][0]['streamSettings']['realitySettings']['serverNames'][0]));
+        }
+        // xraystats
+        if (!empty($json['xraystats'])) {
+            $out[] = 'update xray stats';
+            $this->update($this->input['chat'], $this->input['message_id'], implode("\n", $out));
+            // Xray was restarted by this import: what the old process
+            // counted ("session") belongs to the totals now
+            $st = $this->sessionToGlobal((array) $json['xraystats']);
+            unset($st['xray_uptime']);
+            $this->setXrayStats($st);
+        }
+        // ocserv
+        if (!empty($json['oc'])) {
+            $out[] = 'update ocserv';
+            $this->update($this->input['chat'], $this->input['message_id'], implode("\n", $out));
+            bot_write(BOT_DATA . '/ocserv/ocserv.passwd', (string) $json['ocu']);
+            if (!$this->restartOcserv($json['oc'])) {
+                if ($local) {
+                    throw new RuntimeException('oc config rejected');
+                }
+                return;
+            }
+            // the camouflage secret, for the Mini App (as prepare() does)
+            if (preg_match('~^camouflage_secret\s*=\s*"([^"\n]*)"~m', bot_read(BOT_DATA . '/ocserv/ocserv.conf'), $m)) {
+                $this->setSecret('oc_camouflage', $m[1]);
+            }
+        }
+        if (!empty($json['pac']['domain'])) {
+            $this->setUpstreamDomainOcserv($json['pac']['domain']);
+        }
+        // dnstt
+        if (!empty($json['dnstt'])) {
+            $out[] = 'update dnstt certificates';
+            $this->update($this->input['chat'], $this->input['message_id'], implode("\n", $out));
+            bot_write(BOT_DATA . '/dnstt/server.key', (string) $json['dnstt']['private']);
+            bot_write(BOT_DATA . '/dnstt/server.pub', (string) $json['dnstt']['public'], 0644);
+        }
+        // nginx
+        $out[] = 'reset nginx';
+        $this->update($this->input['chat'], $this->input['message_id'], implode("\n", $out));
+
+        $this->cloakNginx();
+
+        $out[] = "end import";
+        $this->language = ($this->getPacConf()['language'] ?? null) ?: 'en';
+        $this->limit    = ($this->getPacConf()['limitpage'] ?? null) ?: 5;
+        if (!$local) {
+            $this->send($this->input['chat'], implode("\n", $out));
+            $this->menu();
+        } else {
+            $this->update($this->input['chat'], $this->input['message_id'], implode("\n", $out));
+        }
+    }
 
     public function backup()
     {

@@ -82,6 +82,7 @@ request_backup() {
 back_to_menu() {
     local menu=config
     [ "$cmd" = 1 ] && menu=update
+    if [[ "$cmd" = 4 || "$cmd" = 5 ]]; then menu=oc; fi
     : > "$pwd/update/key"
     : > "$pwd/update/curl"
     _key=""
@@ -240,10 +241,10 @@ do
             && mv "$pwd/update/images.tmp" "$pwd/update/images" ) &
     fi
     cmd=$(tr -d '\r\n' 2>/dev/null < "$pwd/update/pipe")
-    # the bot writes 1 (update), 2 (restart) or 3 (images); anything else
+    # 1 update, 2 restart, 3 images, 4 stop OC, 5 start OC. Anything else
     # is dropped before the containers are touched
     case "$cmd" in
-        ''|1|2|3) ;;
+        ''|1|2|3|4|5) ;;
         *)
             echo "update.sh: unknown command in update/pipe ignored" >&2
             : > "$pwd/update/pipe"
@@ -275,6 +276,27 @@ do
         : > "$pwd/update/pipe"
         : > "$pwd/update/target"
         backup_note=""
+
+        if [[ "$cmd" = 4 || "$cmd" = 5 ]]; then
+            # Fixed service only. No Docker socket in the bot, no user-supplied arguments.
+            report="OpenConnect: operation failed"
+            if [[ "$cmd" = 4 ]]; then
+                if mkdir -p ./update/oc.disabled; then
+                    if docker compose stop oc; then
+                        report="OpenConnect: stopped"
+                    else
+                        rmdir ./update/oc.disabled
+                    fi
+                fi
+            elif make oc-start && docker compose ps --status running --services oc | grep -qx oc; then
+                rmdir ./update/oc.disabled && report="OpenConnect: container started"
+            else
+                docker compose stop oc
+            fi
+            tg sendMessage "{\"chat_id\":$_chat_id,\"text\":$(json_str "$report")}"
+            back_to_menu
+            continue
+        fi
 
         if [[ "$cmd" == "1" ]]
         then
@@ -339,6 +361,7 @@ do
                 make start
                 report="$report\nnot healthy with the new images:\n$bad\nthe previous images are back"
             fi
+            : > "$pwd/update/images"
             bash "$pwd/scripts/images.sh" prune
         fi
 

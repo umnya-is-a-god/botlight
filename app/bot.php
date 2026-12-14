@@ -414,6 +414,9 @@ class Bot
             case preg_match('~^/changeCamouflage$~', $this->input['callback'], $m):
                 $this->changeCamouflage();
                 break;
+            case preg_match('~^/ocPower (start|stop)( yes)?$~', $this->input['callback'], $m):
+                $this->ocPower($m[1], !empty($m[2]));
+                break;
             case preg_match('~^/changeOcDomain$~', $this->input['callback'], $m):
                 $this->changeOcDomain();
                 break;
@@ -513,7 +516,7 @@ class Bot
             case preg_match('~^/renameAdmin (\d+)$~', $this->input['callback'], $m):
                 $this->renameAdmin($m[1]);
                 break;
-            case preg_match('~^/qrXray ([\w-]{1,40})(?:_(\d+))?$~', $this->input['callback'], $m):
+            case preg_match('~^/qrXray ([\w-]{1,40}?)(?:[ _](2))?$~', $this->input['callback'], $m):
                 $this->withXr($m[1], fn($i) => $this->qrXray($i, ($m[2] ?? '') ?: false));
                 break;
             case preg_match('~^/delupstream ([0-9a-f]{10})$~', $this->input['callback'], $m):
@@ -545,6 +548,12 @@ class Bot
                 break;
             case preg_match('~^/xtlsblock(?: (\d+))?$~', $this->input['callback'], $m):
                 $this->xtlsblock(($m[1] ?? null) ?: 0);
+                break;
+            case preg_match('~^/warpMode (rules|all|direct)$~', $this->input['callback'], $m):
+                $this->changeWarpMode($m[1]);
+                break;
+            case preg_match('~^/warpExit ([\w-]{1,40}) (0|1)$~', $this->input['callback'], $m):
+                $this->withXr($m[1], fn($i) => $this->changeWarpExit($i, (bool) $m[2]));
                 break;
             case preg_match('~^/routes(?: (\d+))?$~', $this->input['callback'], $m):
                 $this->routes();

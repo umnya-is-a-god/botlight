@@ -15,6 +15,7 @@ on:
     paths:
       - dockerfile/**
       - scripts/release.sh
+      - scripts/image_version.sh
       - tests/images_smoke.sh
       - .github/workflows/images.yml
   schedule:
@@ -110,6 +111,11 @@ jobs:
           if [ "$os" -ne 0 ] || [ "$programs" -ne 0 ]; then
               echo "::warning::${{ matrix.image }}: Trivy failed, see the Summary"
           fi
+      - name: label program versions
+        run: |
+          image="botlight-test-${{ matrix.image }}"
+          version=$(bash scripts/image_version.sh "${{ matrix.image }}" "$image")
+          printf 'FROM %s\n' "$image" | docker build --label "org.botlight.version=$version" -t "$image" -
       - name: publish
         run: |
           owner=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')

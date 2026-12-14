@@ -1,0 +1,28 @@
+#!/bin/bash
+# A release identity for CI and older local images. Never run a remote image
+# during a check. Only version commands, no privileges, volumes or network.
+set -euo pipefail
+case "$1" in
+    ng) probe='nginx -v' ;;
+    php) probe='php -v && sing-box version && dnslookup --version' ;;
+    ad) probe='/opt/adguardhome/AdGuardHome --version' ;;
+    xr) probe='xray version' ;;
+    oc) probe='ocserv --version' ;;
+    wg|dnstt) probe='cat /etc/botlight-version' ;;
+    *) exit 2 ;;
+esac
+out=$(docker run --pull never --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+    --entrypoint /bin/sh "$2" -c "$probe" 2>&1)
+case "$1" in
+    php)
+        # Exclude build dates, library versions and Go toolchain metadata.
+        php=$(awk '/^PHP [0-9]/{print $2;exit}' <<< "$out")
+        sing=$(awk '/^sing-box version /{print $3;exit}' <<< "$out")
+        dns=$(grep -i 'dnslookup' <<< "$out" | grep -Eo '[0-9]+(\.[0-9]+){2,}' | head -1)
+        version="${php:?}+sing-${sing:?}+dns-${dns:?}"
+        ;;
+    wg|dnstt) version=$out ;;
+    *) version=$(head -1 <<< "$out" | grep -Eo '[0-9]+(\.[0-9]+){1,}' | head -1) ;;
+esac
+[[ "$version" =~ ^[v0-9][a-zA-Z0-9.+_-]{1,120}$ ]] || exit 1
+echo "$version"

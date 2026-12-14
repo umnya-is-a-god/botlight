@@ -59,6 +59,25 @@ trait BotXray
             ],
         ];
         $rules = $c['routing']['rules'] ?? [];
+        // Rebuild on rename, disable and deletion as well as a route change.
+        $rules = array_values(array_filter($rules, fn($v) => ($v['ruleTag'] ?? '') !== 'user-warp'));
+        $users = [];
+        foreach ($c['inbounds'][0]['settings']['clients'] as $client) {
+            if (!empty($client['warpExit']) && empty($client['off']) && (string) ($client['email'] ?? '') !== '') {
+                $users[] = (string) $client['email'];
+            }
+        }
+        if ($users) {
+            $pos = 0;
+            foreach ($rules as $k => $v) {
+                if (($v['outboundTag'] ?? '') === 'block') {
+                    $pos = $k + 1;
+                }
+            }
+            array_splice($rules, $pos, 0, [[
+                'type' => 'field', 'ruleTag' => 'user-warp', 'user' => $users, 'outboundTag' => 'warp',
+            ]]);
+        }
         $api   = array_filter($rules, fn($e) => ($e['outboundTag'] ?? '') == 'api');
         $other = array_filter($rules, fn($e) => ($e['outboundTag'] ?? '') != 'api' && ($e['ruleTag'] ?? '') != 'private-block');
         $c['routing']['rules'] = array_values(array_merge($api, [$private], $other));
@@ -396,23 +415,30 @@ trait BotXray
             return;
         }
         $month = date('Y-m');
-        $reset = false;
-        $this->updateState(function ($st) use ($pac, $month, &$reset) {
-            // earlier versions: the time of the last reset in the settings
-            $last = $st['last_reset_month'] ?? (!empty($pac['last_reset_xray_time']) ? date('Y-m', (int) $pac['last_reset_xray_time']) : $month);
-            $reset = $last !== $month;
-            $st['last_reset_month'] = $month;
-            return $st;
-        });
-        if ($reset) {
-            $this->resetXrStats(1);
+        $st = $this->getState();
+        $last = $st['last_reset_month'] ?? (!empty($pac['last_reset_xray_time']) ? date('Y-m', $pac['last_reset_xray_time']) : $month);
+        if ($last === $month && isset($st['last_reset_month'])) {
+            return;
+        }
+        if ($last !== $month) {
+            if (!$this->resetXrStats(true)) {
+                if (($st['reset_failed'] ?? '') !== $month) {
+                    $this->updateState(fn($s) => array_replace($s, ['reset_failed' => $month]));
+                    foreach ($this->config()['admin'] ?? [] as $admin) {
+                        $this->send($admin, $this->i18n('reset failed'));
+                    }
+                }
+                return;
+            }
             $this->resetOcStats(null, true);
+        }
+        $this->updateState(fn($s) => array_replace($s, ['last_reset_month' => $month]));
+        if ($last !== $month) {
             foreach ($this->config()['admin'] ?? [] as $admin) {
                 $this->send($admin, "vless, openconnect: reset stats");
             }
         }
     }
-
 
     public function qrXray($i, $s = false)
     {
@@ -423,7 +449,7 @@ trait BotXray
         $r = $this->sendPhoto(
             $this->input['chat'],
             curl_file_create($qr_file, 'image/png', 'qr.png'),
-            "<code>$link</code>"
+            '<code>' . htmlspecialchars($link) . '</code>'
         );
         @unlink($qr_file);
     }
@@ -433,9 +459,28 @@ trait BotXray
         $this->prompt($this->i18n('enter seconds and count ip'), $this->i18n('enter seconds:count_ip'), 'switchIpLimit');
     }
 
-    public function xrayUpdateRules()
+    public function changeWarpExit(int $i, bool $enabled)
     {
-        $c  = $this->getPacConf();
+        $xr = $this->getXray();
+        $xr['inbounds'][0]['settings']['clients'][$i]['warpExit'] = $enabled;
+        $this->xrayApplyUsers($xr);
+        $this->userXr($i);
+    }
+
+    public function changeWarpMode(string $mode)
+    {
+        $pac = $this->getPacConf();
+        $pac['warp_mode'] = $mode;
+        if ($this->xrayUpdateRules($pac)) {
+            $this->setPacConf($pac);
+        }
+        $this->routes();
+    }
+
+    public function xrayUpdateRules(?array $c = null)
+    {
+        $c ??= $this->getPacConf();
+        $mode = $c['warp_mode'] ?? 'rules';
         $xr = $this->getXray();
         $xr['outbounds'] = [
             [
@@ -462,6 +507,12 @@ trait BotXray
         // entries switched on: addresses (IPv4/IPv6, CIDR) go to "ip", names to "domain"
         $rules = [];
         foreach (['blocklist' => 'block', 'warplist' => 'warp'] as $list => $tag) {
+            if ($tag === 'warp' && $mode !== 'rules') {
+                if ($mode === 'all') {
+                    $rules[] = ['type' => 'field', 'network' => 'tcp,udp', 'outboundTag' => 'warp'];
+                }
+                continue;
+            }
             $on      = array_map('strval', array_keys(array_filter($c[$list] ?? [])));
             $ips     = array_values(array_filter($on, [$this, 'validIpOrCidr']));
             $domains = array_values(array_diff($on, $ips));
@@ -475,8 +526,8 @@ trait BotXray
                 }
             }
         }
-        $xr['routing']['rules'] = $rules ?: [];
-        $this->restartXray($xr);
+        $xr['routing']['rules'] = $rules;
+        return $this->restartXray($xr);
     }
 
     // the monthly reset of Xray and OpenConnect traffic (Settings menu)
@@ -543,6 +594,7 @@ trait BotXray
                                     . '&sid=' . ($rs['shortIds'][0] ?? '')
                                     . "&type=tcp"
                                     . "&flow=xtls-rprx-vision"
+                                    . "&support-x25519mlkem768=true"
                                     . '#' . rawurlencode((string) $c['inbounds'][0]['settings']['clients'][$i]['email']);
                         break;
                     case 'xhttp':
@@ -765,36 +817,67 @@ trait BotXray
         bot_write_json(BOT_DATA . '/xray.stats', (array) $x, 0640, BOT_GID_WEB, 0);
     }
 
+    // statsquery returns the pre-reset counters. Empty {} is valid for an idle user.
+    // Read back under the same lock as cron, without restarting active sessions.
+    public function resetCounters(?string $user): bool
+    {
+        $pattern = $user === null ? '' : "user>>>$user>>>";
+        $prefix = $user === null ? 'inbound>>>vless_tls>>>' : $pattern;
+        $ok = false;
+        $this->updateXrayStats(function ($p) use ($pattern, $prefix, $user, &$ok) {
+            $r = $this->sshRun('xray api statsquery --server=127.0.0.1:8080 -pattern ' . escapeshellarg($pattern) . ' -reset', 'xr');
+            $json = json_decode($r['out']);
+            if ($r['rc'] !== 0 || !is_object($json) || (!is_array($json->stat ?? null) && (array) $json !== [])) {
+                return $p;
+            }
+            $before = [];
+            foreach ($json->stat ?? [] as $v) {
+                if (!isset($v->name)) {
+                    return $p;
+                }
+                $before[$v->name] = (int) ($v->value ?? 0);
+            }
+            $after = $this->xrayCounters();
+            if ($after === null || !isset($after['inbound>>>vless_tls>>>traffic>>>uplink'], $after['inbound>>>vless_tls>>>traffic>>>downlink'])) {
+                return $p;
+            }
+            foreach (['downlink', 'uplink'] as $dir) {
+                $key = $prefix . 'traffic>>>' . $dir;
+                $old = $before[$key] ?? 0;
+                if (($user === null && !isset($before[$key])) || ($old > 0 && ($after[$key] ?? 0) >= $old)) {
+                    return $p;
+                }
+            }
+            $ok = true;
+            if ($user !== null) {
+                unset($p['users'][$user]);
+                return $p;
+            }
+            $uptime = $this->xrayUptime();
+            return $uptime === null ? [] : ['xray_uptime' => $uptime];
+        });
+        return $ok;
+    }
+
     public function resetXrUser($i)
     {
         $e = (string) ($this->getXray()['inbounds'][0]['settings']['clients'][$i]['email'] ?? '');
-        $this->updateXrayStats(function ($p) use ($e) {
-            foreach (['downlink', 'uplink'] as $d) {
-                $this->ssh('xray api stats --server=127.0.0.1:8080 -reset -name ' . escapeshellarg("user>>>$e>>>traffic>>>$d") . ' >/dev/null 2>&1', 'xr');
-            }
-            $p['users'][$e] = [
-                'session' => ['download' => 0, 'upload' => 0],
-                'global'  => ['download' => 0, 'upload' => 0],
-            ];
-            return $p;
-        });
+        if ($e === '' || !$this->resetCounters($e)) {
+            $this->answer($this->input['callback_id'], $this->i18n('reset failed'), true);
+        }
         $this->userXr($i);
     }
 
-    // all traffic to zero: Xray's counters through its API, no restart
-    public function resetXrStats($nomenu = false)
+    public function resetXrStats($nomenu = false): bool
     {
-        $this->updateXrayStats(function ($p) {
-            $this->ssh('xray api statsquery --server=127.0.0.1:8080 -pattern "" -reset > /dev/null 2>&1', 'xr');
-            $st = [];
-            if (($u = $this->xrayUptime()) !== null) {
-                $st['xray_uptime'] = $u;
+        $ok = $this->resetCounters(null);
+        if (!$nomenu) {
+            if (!$ok) {
+                $this->answer($this->input['callback_id'], $this->i18n('reset failed'), true);
             }
-            return $st;
-        });
-        if (empty($nomenu)) {
             $this->xray();
         }
+        return $ok;
     }
 
     public function listXr($i)
@@ -976,7 +1059,13 @@ trait BotXray
     {
         $text[] = $this->i18n('Menu') . ' -> ' . $this->i18n('xray') . ' -> ' . $this->i18n('routes');
 
+        $mode = $this->getPacConf()['warp_mode'] ?? 'rules';
+        $next = ['rules' => 'all', 'all' => 'direct', 'direct' => 'rules'][$mode] ?? 'rules';
         $data = [
+            [[
+                'text' => 'WARP · ' . $this->i18n('exit ' . $mode),
+                'callback_data' => "/warpMode $next",
+            ]],
             [[
                 'text'          => $this->i18n('routes block'),
                 'callback_data' => "/xtlsblock",
@@ -1157,6 +1246,10 @@ trait BotXray
         $uid      = $this->xrUid($c);
         $st       = $this->getXrayStats();
         [$download, $upload] = array_map([$this, 'getBytes'], $this->userTraffic($st, $c));
+        $data[] = [[
+            'text' => $this->i18n('exit user') . ' · ' . (empty($c['warpExit']) ? $this->i18n('exit default') : 'WARP'),
+            'callback_data' => "/warpExit $uid " . (empty($c['warpExit']) ? '1' : '0'),
+        ]];
         $data[]   = [
             [
                 'text'          => $this->i18n('reset stats') . ": ↓$download  ↑$upload",
@@ -1189,7 +1282,7 @@ trait BotXray
             $data[] = [
                 [
                     'text'          => $this->i18n('qr singbox'),
-                    'callback_data' => "/qrXray {$uid}_2",
+                    'callback_data' => "/qrXray $uid 2",
                 ],
             ];
         }
@@ -1292,7 +1385,7 @@ trait BotXray
         $x = $this->getXray();
         $h = $this->getHashBot();
 
-        $p['reality']['domain']      = ($p['reality']['domain'] ?? null) ?: 'yandex.ru';
+        $p['reality']['domain']      = ($p['reality']['domain'] ?? null) ?: 'www.microsoft.com';
         $p['reality']['destination'] = ($p['reality']['destination'] ?? null) ?: $p['reality']['domain'] . ':443';
         $p['transport'] = $transport;
 

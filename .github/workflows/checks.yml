@@ -43,6 +43,11 @@ jobs:
           done
           python3 -c 'import yaml' 2> /dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq python3-yaml; }
           python3 -c 'import sys, yaml; [yaml.safe_load(open(f)) for f in sys.argv[1:]]' config/*.yaml
+      - name: bot features and restore
+        run: |
+          php tests/bot_features_test.php
+          php tests/restore_test.php
+          bash tests/image_versions_test.sh
       - name: Mini App sign-in
         run: php tests/webapp_auth_test.php
       - name: admins

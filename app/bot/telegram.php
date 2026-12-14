@@ -3,13 +3,36 @@
 // Telegram Bot API: messages, files, prompts for input: methods of class Bot (app/bot.php)
 trait BotTelegram
 {
-    public function cleanQueue(): void
+    private int $pollDelay = 0;
+
+    // Skip commands queued before startup. Do not lose the next live update.
+    public function cleanQueue(): ?int
     {
-        $r = $this->request('deleteWebhook', []);
-        $r = $this->request('getUpdates', ['offset' => -1]);
+        @touch('/tmp/heartbeat');
+        $this->request('deleteWebhook', []);
+        $r = $this->request('getUpdates', ['offset' => -1, 'limit' => 1, 'timeout' => 0]);
+        if (empty($r['ok'])) {
+            $this->pollDelay = $this->retryDelay(is_array($r) ? $r : null);
+            return null;
+        }
+        $this->pollDelay = 0;
+        return (int) ($r['result'][0]['update_id'] ?? -1) + 1;
     }
 
-
+    public function retryDelay(?array $response): int
+    {
+        $code = (int) ($response['error_code'] ?? 0);
+        if ($code === 409) {
+            if (stripos((string) ($response['description'] ?? ''), 'webhook') !== false) {
+                $this->request('deleteWebhook', []);
+            }
+            return 3;
+        }
+        if ($code === 429) {
+            return max(1, (int) ($response['parameters']['retry_after'] ?? 30));
+        }
+        return in_array($code, [401, 404], true) ? 60 : min(30, max(3, 2 * $this->pollDelay));
+    }
 
     public function upload($name, $code, $chat = false)
     {
@@ -126,10 +149,14 @@ trait BotTelegram
 
     public function polling()
     {
-        $offset = -1;
+        $offset = null;
         while (true) {
             try {
-                $offset = $this->pollingRound($offset);
+                for ($wait = $this->pollDelay; $wait > 0; $wait -= 30) {
+                    @touch('/tmp/heartbeat');
+                    sleep(min(30, $wait));
+                }
+                $offset = $offset === null ? $this->cleanQueue() : $this->pollingRound($offset);
             } catch (Throwable $e) {
                 error_log("polling: $e");
                 sleep(3);
@@ -158,11 +185,11 @@ trait BotTelegram
             $this->time_warp_profile = time();
             $this->syncWarpProfile();
         }
-        if (!empty($r['description'])) {
-            error_log('getUpdates error: ' . $r['description']);
-            sleep(3);
+        if (empty($r['ok'])) {
+            $this->pollDelay = $this->retryDelay(is_array($r) ? $r : null);
             return $offset;
         }
+        $this->pollDelay = 0;
         if (!empty($r['result'])) {
             foreach ($r['result'] as $v) {
                 // with /debug on: how long the update took and each Telegram
@@ -184,10 +211,6 @@ trait BotTelegram
                 $offset = max($offset, $v['update_id']);
             }
             $offset++;
-        } elseif (!is_array($r)) {
-            // no answer from Telegram: not again at once; an empty answer
-            // (no update within the timeout) is asked again at once
-            sleep(1);
         }
         return $offset;
     }

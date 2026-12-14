@@ -127,11 +127,50 @@ trait BotOpenconnect
         $this->menu('oc');
     }
 
+    public function ocDisabled(): bool
+    {
+        clearstatcache(true, '/update/oc.disabled');
+        return is_dir('/update/oc.disabled');
+    }
+
+    public function ocPower(string $action, bool $confirmed)
+    {
+        if (!$this->mainAdminOnly()) {
+            return;
+        }
+        $start = $action === 'start';
+        if ($start !== $this->ocDisabled()) {
+            return $this->menu('oc');
+        }
+        if (!$start && !$confirmed) {
+            return $this->update($this->input['chat'], $this->input['message_id'], $this->i18n('oc confirm'), [
+                [['text' => $this->i18n('yes'), 'callback_data' => '/ocPower stop yes']],
+                [['text' => $this->i18n('back'), 'callback_data' => '/menu oc']],
+            ]);
+        }
+        if (trim((string) @file_get_contents('/update/pipe')) !== '') {
+            return $this->answer($this->input['callback_id'], 'Busy', true);
+        }
+        $this->hostCommand($start ? '5' : '4', 'OpenConnect…');
+    }
+
     public function ocMenu()
     {
         $pac    = $this->getPacConf();
         $domain = $this->getDomain();
         $text[] = $this->i18n('Menu') . ' -> ' . $this->i18n('ocserv');
+        $disabled = $this->ocDisabled();
+        $data = [];
+        if ($this->isMainAdmin()) {
+            $data[] = [[
+                'text' => $this->i18n($disabled ? 'oc start' : 'oc stop'),
+                'callback_data' => $disabled ? '/ocPower start' : '/ocPower stop',
+            ]];
+        }
+        if ($disabled) {
+            $data[] = [['text' => $this->i18n('back'), 'callback_data' => '/menu']];
+            return ['text' => $text[0] . ' · ' . $this->i18n('off'), 'data' => $data];
+        }
         // the login link (with the camouflage secret) and the password: in
         // the Mini App (secrets), here only masked
         $oc     = $this->getHashSubdomain('oc');
@@ -525,6 +564,9 @@ trait BotOpenconnect
     {
         if ($domain && !$this->validHost($domain)) {
             return;
+        }
+        if ($this->ocDisabled()) {
+            $domain = '';
         }
         $sub   = $this->getHashSubdomain('oc');
         $nginx = bot_read(BOT_DATA . '/up/upstream.conf');

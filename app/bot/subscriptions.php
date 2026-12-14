@@ -475,6 +475,7 @@ trait BotSubscription
                         $c['proxies'][$index]['reality-opts'] = [
                             'public-key' => '~public_key~',
                             'short-id'   => '~short_id~',
+                            'support-x25519mlkem768' => true,
                         ];
                         break;
                     case ($pac['transport'] ?? null) == 'xhttp':

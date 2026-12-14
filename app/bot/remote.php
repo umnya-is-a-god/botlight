@@ -77,6 +77,9 @@ trait BotRemote
     public function sshRun($cmd, $service, $wait = true, $log = '/dev/null'): array
     {
         $res = ['out' => '', 'err' => '', 'rc' => null];
+        if ($service === 'oc' && $this->ocDisabled()) {
+            return $res;
+        }
         try {
             $c = @ssh2_connect($service, 22, ['hostkey' => 'ssh-ed25519']);
             if (empty($c)) {

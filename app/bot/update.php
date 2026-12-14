@@ -229,23 +229,38 @@ trait BotUpdate
     public function newImages(): array
     {
         $s = trim((string) @file_get_contents('/update/images'));
-        return array_values(array_filter(explode(' ', $s), fn($e) => (bool) preg_match('~^[a-z]{2,8}$~D', $e)));
+        return array_values(array_filter(explode(' ', $s), fn($e) => (bool) preg_match('~^(?:ng|php|ad|xr|oc|wg|dnstt)@[v0-9][a-zA-Z0-9.+_-]{1,120}$~D', $e)));
     }
 
     // cron: the main admin is told once about each new set of images
     public function checkImages()
     {
-        $new = implode(' ', $this->newImages());
-        $this->updateState(function ($st) use ($new) {
-            if ($new !== '' && ($st['images_notified'] ?? '') !== $new) {
-                $admin = (int) ($this->config()['admin'][0] ?? 0);
-                if ($admin) {
-                    $this->send($admin, "new images on GitHub: $new\nSettings -> " . $this->i18n('update images'));
-                }
+        $new = $this->newImages();
+        if (!$new) {
+            return;
+        }
+        $old = (array) ($this->getState()['image_versions'] ?? []);
+        $pending = [];
+        foreach ($new as $item) {
+            [$name, $version] = explode('@', $item, 2);
+            if (($old[$name] ?? '') !== $version) {
+                $pending[$name] = $version;
             }
-            $st['images_notified'] = $new;
-            return $st;
-        });
+        }
+        if (!$pending || !($admin = (int) ($this->config()['admin'][0] ?? 0))) {
+            return;
+        }
+        $text = [];
+        foreach ($pending as $name => $version) {
+            $text[] = "$name $version";
+        }
+        $r = $this->send($admin, "New versions: " . implode(', ', $text) . "\nSettings → " . $this->i18n('update images'));
+        if (!empty($r['ok'])) {
+            $this->updateState(function ($st) use ($pending) {
+                $st['image_versions'] = $pending + (array) ($st['image_versions'] ?? []);
+                return $st;
+            });
+        }
     }
 
     public function rebuildMenu()
@@ -258,7 +273,7 @@ trait BotUpdate
             $this->input['chat'],
             $this->input['message_id'],
             $this->i18n('Menu') . ' -> ' . $this->i18n('config') . ' -> ' . $this->i18n('update images') . "\n\n"
-            . ($new ? 'New on GitHub: ' . implode(', ', $new) . "\n\n" : "No new images found on the last daily check.\n\n")
+            . ($new ? 'New on GitHub: ' . implode(', ', $new) . "\n\n" : "No version changes detected on the last daily check.\n\n")
             . "The images are built and checked on GitHub every week (fresh Alpine, AdGuard Home, Xray). "
             . "The new ones are downloaded while the VPN keeps working, then the containers restart (about a minute). "
             . "If they are not all running and healthy within 5 minutes, the previous images come back by themselves. "
@@ -292,16 +307,21 @@ trait BotUpdate
             return;
         }
         bot_write('/update/menu', '');
-        if (!preg_match('~^(-?\d{1,20}):(config|update)$~D', $s, $m)
+        if (!preg_match('~^(-?\d{1,20}):(config|update|oc)$~D', $s, $m)
             || !in_array((int) $m[1], array_map('intval', $this->config()['admin'] ?? []), true)) {
             return;
         }
         $this->input = ['chat' => (int) $m[1], 'from' => (int) $m[1], 'message_id' => null, 'callback_id' => false, 'callback' => false, 'message' => '', 'username' => ''];
+        if ($m[2] === 'oc') {
+            $this->setUpstreamDomainOcserv($this->getPacConf()['domain'] ?? '');
+            $this->time_status = 0;
+            $this->statusCache();
+        }
         $this->menu($m[2]);
     }
 
     // hands a command to scripts/update.sh on the host: 1 update, 2 restart,
-    // 3 new images
+    // 3 new images, 4 stop OpenConnect, 5 start OpenConnect
     public function hostCommand($cmd, $draft)
     {
         // the menu with the button becomes the note (not a draft: Telegram

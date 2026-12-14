@@ -47,6 +47,17 @@ sleep 3
 check 'unknown command: containers not stopped' not_called 'docker compose down'
 check 'unknown command: dropped from the pipe' test ! -s "$tmp/update/pipe"
 
+printf '4' > "$tmp/update/pipe"
+sleep 2
+check 'OC stopped' called 'docker compose stop oc'
+check 'disabled state saved' test -d "$tmp/update/oc.disabled"
+echo 'case "$*" in *"ps --status running --services oc") echo oc ;; esac' >> "$tmp/bin/docker"
+printf '5' > "$tmp/update/pipe"
+sleep 2
+check 'OC started' called 'make oc-start'
+check 'disabled state cleared' test ! -d "$tmp/update/oc.disabled"
+check 'OC switch leaves other services running' not_called 'docker compose down'
+
 printf '2' > "$tmp/update/pipe"
 sleep 3
 check 'restart (2): containers stopped' called 'docker compose down'

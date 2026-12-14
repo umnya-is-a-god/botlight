@@ -19,7 +19,7 @@ RUN --mount=type=secret,id=github_token apk upgrade --no-cache \
     && make -C /tmp/microsocks \
     && mv /tmp/microsocks/microsocks /usr/bin/microsocks \
     && rm -rf /tmp/microsocks \
-    && sh /tmp/release.sh ViRb3/wgcf latest:v 'wgcf_{v}_linux_amd64' /usr/bin/wgcf \
+    && sh /tmp/release.sh ViRb3/wgcf latest:v 'wgcf_{v}_linux_amd64' /usr/bin/wgcf > /etc/botlight-version \
     && rm /tmp/release.sh \
     && apk del .build-deps \
     && mkdir /root/.ssh \

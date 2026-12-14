@@ -1,6 +1,15 @@
 <?php
 
 $i = [
+    'oc stop' => ['en' => 'Stop OpenConnect', 'ru' => 'Остановить OpenConnect'],
+    'oc start' => ['en' => 'Start OpenConnect', 'ru' => 'Запустить OpenConnect'],
+    'oc confirm' => ['en' => 'Stop OpenConnect? Sessions will end. Users and settings will be kept.', 'ru' => 'Остановить OpenConnect? Сеансы завершатся. Клиенты и настройки сохранятся.'],
+    'exit user' => ['en' => 'Server exit', 'ru' => 'Выход с сервера'],
+    'exit default' => ['en' => 'inherit', 'ru' => 'общий режим'],
+    'exit rules' => ['en' => 'by list', 'ru' => 'по списку'],
+    'exit all' => ['en' => 'all traffic', 'ru' => 'весь трафик'],
+    'exit direct' => ['en' => 'direct', 'ru' => 'напрямую'],
+    'reset failed' => ['en' => 'Xray reset not confirmed. Saved totals kept.', 'ru' => 'Xray не подтвердил сброс. Сохранённые итоги оставлены.'],
     'cdn'                  => [
         'en' => 'CDN',
         'ru' => 'CDN',
