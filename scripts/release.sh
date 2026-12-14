@@ -2,6 +2,7 @@
 # Downloads a program's release file from GitHub for the image builds
 # (dockerfile/) and checks it against the SHA-256 GitHub lists for the file.
 #   release.sh OWNER/REPO latest:PREFIX|tag:TAG ASSET OUT
+# --metadata instead of OUT prints the tag and checksum without downloading.
 # latest:PREFIX  the newest release (not a draft or pre-release) whose tag
 #                starts with PREFIX and that is at least 3 days old: one
 #                pulled or replaced soon after it came out is not taken
@@ -55,6 +56,10 @@ case "$file" in
     "https://github.com/$repo/releases/download/"*) ;;
     *) echo "release.sh: unexpected download address: $file" >&2; exit 1 ;;
 esac
+if [ "$out" = --metadata ]; then
+    echo "$tag $sum"
+    exit 0
+fi
 "$@" -o "$out" "$file"
 echo "$sum  $out" | sha256sum -c - > /dev/null
 echo "$tag"

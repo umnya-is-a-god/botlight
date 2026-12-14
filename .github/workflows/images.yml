@@ -1,5 +1,5 @@
 # The bot's images, built here instead of on the server and published to
-# GitHub's registry (ghcr.io/<owner>/botlight-<image>:<branch>): weekly for
+# GitHub's registry (ghcr.io/<owner>/botlight-<image>:<branch>): weekly checks for
 # fresh base images and programs (Alpine, AdGuard Home, Xray, Go), and when
 # a Dockerfile changes. The programs from GitHub releases (Xray, sing-box,
 # wgcf, dnslookup) are the newest at least 3 days old (scripts/release.sh).
@@ -16,6 +16,7 @@ on:
       - dockerfile/**
       - scripts/release.sh
       - scripts/image_version.sh
+      - scripts/image_inputs.sh
       - tests/images_smoke.sh
       - .github/workflows/images.yml
   schedule:
@@ -44,7 +45,8 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ matrix.branch }}
-      - name: build
+      - name: check base, releases and packages
+        id: inputs
         env:
           # scripts/release.sh asks GitHub's API with it (a build secret, not kept in the image)
           GITHUB_TOKEN: ${{ github.token }}
@@ -58,15 +60,32 @@ jobs:
               wg)    file=dockerfile/wireguard.dockerfile; ctx=. ;;
               dnstt) file=dockerfile/dnstt.dockerfile;     ctx=. ;;
           esac
+          echo "file=$file" >> "$GITHUB_OUTPUT"
+          echo "ctx=$ctx" >> "$GITHUB_OUTPUT"
+          owner=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
+          ref="ghcr.io/$owner/botlight-${{ matrix.image }}:${{ matrix.branch }}"
+          if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
+              echo "$GITHUB_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          fi
+          bash scripts/image_inputs.sh "${{ matrix.image }}" "$file" "$ref" "$GITHUB_EVENT_NAME" >> "$GITHUB_OUTPUT"
+      - name: build
+        if: steps.inputs.outputs.build == 'true'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          file: ${{ steps.inputs.outputs.file }}
+          ctx: ${{ steps.inputs.outputs.ctx }}
+        run: |
           base=$(sed -n 's/^IMAGE=//p' .env | tr -d '\r')
           args=(--build-arg "image=$base" --secret id=github_token,env=GITHUB_TOKEN)
           if [ "${{ matrix.image }}" = xr ]; then
               args+=(--build-arg "xray_version=$(sed -n 's/^XRAY_VERSION=//p' .env | tr -d '\r')")
           fi
           docker build --pull -f "$file" "${args[@]}" \
+              --label "org.botlight.inputs=${{ steps.inputs.outputs.key }}" \
               --label "org.opencontainers.image.source=https://github.com/${{ github.repository }}" \
               -t "botlight-test-${{ matrix.image }}" "$ctx"
       - name: check
+        if: steps.inputs.outputs.build == 'true'
         run: bash tests/images_smoke.sh "${{ matrix.image }}" "botlight-test-${{ matrix.image }}"
       # Known vulnerabilities (Trivy, the newest release at least 3 days
       # old), Critical and High with a fix out. In the Alpine packages they
@@ -76,6 +95,7 @@ jobs:
       # by themselves. The report: the run's Summary. A scanner that cannot
       # run is a warning, not a stop.
       - name: scan
+        if: steps.inputs.outputs.build == 'true'
         env:
           TOKEN: ${{ github.token }}
         run: |
@@ -112,11 +132,13 @@ jobs:
               echo "::warning::${{ matrix.image }}: Trivy failed, see the Summary"
           fi
       - name: label program versions
+        if: steps.inputs.outputs.build == 'true'
         run: |
           image="botlight-test-${{ matrix.image }}"
           version=$(bash scripts/image_version.sh "${{ matrix.image }}" "$image")
           printf 'FROM %s\n' "$image" | docker build --label "org.botlight.version=$version" -t "$image" -
       - name: publish
+        if: steps.inputs.outputs.build == 'true'
         run: |
           owner=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
           name="ghcr.io/$owner/botlight-${{ matrix.image }}"
