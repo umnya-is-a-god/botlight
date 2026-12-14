@@ -21,7 +21,7 @@ trait BotMetrics
         $stat = (string) @file_get_contents('/proc/stat', false, null, 0, 256);
         $cpu = array_map('intval', array_slice(preg_split('/\s+/', trim($stat)), 1, 8));
         return [hrtime(true), array_sum($cpu), ($cpu[3] ?? 0) + ($cpu[4] ?? 0),
-            self::diskCounters(@file('/proc/diskstats') ?: [])];
+            self::diskCounters(@file('/proc/diskstats') ?: []), $cpu[4] ?? null];
     }
 
     public static function usageDelta(array $a, array $b): array
@@ -29,6 +29,7 @@ trait BotMetrics
         $duration = ($b[0] - $a[0]) / 1e9;
         $ticks = $b[1] - $a[1];
         $cpu = $ticks > 0 ? round(100 * (1 - ($b[2] - $a[2]) / $ticks)) : null;
+        $wait = $ticks > 0 && isset($a[4], $b[4]) ? (int) round(100 * ($b[4] - $a[4]) / $ticks) : null;
         $sectors = $busy = $count = 0;
         foreach (array_intersect_key($b[3], $a[3]) as $name => [$s, $ms]) {
             if ($s >= $a[3][$name][0] && $ms >= $a[3][$name][1] && $duration > 0) {
@@ -39,6 +40,7 @@ trait BotMetrics
         }
         return [
             'cpu' => $cpu === null ? null : max(0, min(100, (int) $cpu)),
+            'iowait' => $wait === null ? null : max(0, min(100, $wait)),
             'io' => $count ? round($sectors / 2048 / $duration, 1) : null,
             'busy' => $count ? min(100, (int) round($busy / ($duration * 10 * $count))) : null,
         ];
@@ -50,22 +52,60 @@ trait BotMetrics
         usleep(300000);
         $m = self::usageDelta($a, $this->counters());
         $mem = (string) @file_get_contents('/proc/meminfo');
-        $m['ram'] = preg_match('/MemTotal:\s+(\d+)/', $mem, $total) && (int) $total[1] > 0
-            && preg_match('/MemAvailable:\s+(\d+)/', $mem, $free)
-            ? (int) round(100 * (1 - $free[1] / $total[1])) : null;
+        $m['ramTotal'] = preg_match('/^MemTotal:\s+(\d+)/m', $mem, $total) ? (int) $total[1] * 1024 : null;
+        $m['ramUsed'] = $m['ram'] = null;
+        if ($m['ramTotal'] && (preg_match('/^MemAvailable:\s+(\d+)/m', $mem, $free)
+            || preg_match('/^MemFree:\s+(\d+)/m', $mem, $free))) {
+            $m['ramUsed'] = max(0, $m['ramTotal'] - (int) $free[1] * 1024);
+            $m['ram'] = (int) round(100 * $m['ramUsed'] / $m['ramTotal']);
+        }
+        $load = (string) @file_get_contents('/proc/loadavg');
+        $m['load'] = preg_match('/^([0-9.]+)\s/', $load, $match) ? (float) $match[1] : null;
         $size = @disk_total_space(BOT_DATA);
         $left = @disk_free_space(BOT_DATA);
         $m['disk'] = $size && $left !== false ? (int) round(100 * (1 - $left / $size)) : null;
+        $m['diskFree'] = $left !== false ? $left : null;
         $m['free'] = $left !== false ? round($left / 1073741824, 1) : null;
         $m['ts'] = time();
         return $m;
     }
 
+    private static function metricSize(float $bytes): string
+    {
+        $units = ['B', 'KB', 'MB', 'GB', 'TB'];
+        $i = 0;
+        while ($bytes >= 1024 && $i < count($units) - 1) {
+            $bytes /= 1024;
+            $i++;
+        }
+        return round($bytes, $i > 1 ? 1 : 0) . $units[$i];
+    }
+
     public function metricsText(array $m): string
     {
+        $indicator = function (string $key) use ($m): string {
+            if ($key === 'busy' && ($m['iowait'] ?? 0) >= 30) {
+                return $this->i18n('off');
+            }
+            return isset($m[$key]) ? $this->i18n($m[$key] >= 90 ? 'off' : 'on') : '⚪';
+        };
         $pct = fn($key) => isset($m[$key]) ? $m[$key] . '%' : '—';
-        $io = isset($m['io']) ? $m['io'] . ' MiB/s' : '—';
-        return "<code>CPU {$pct('cpu')} · RAM {$pct('ram')} · Disk {$pct('disk')}\nI/O $io · {$pct('busy')}</code>";
+        $text = $this->alignColumns([
+            [
+                $indicator('cpu') . ' cpu',
+                $indicator('ram') . ' ram',
+                $indicator('disk') . ' disk',
+                $indicator('busy') . ' io',
+            ],
+            [$pct('cpu'), $pct('ram'), $pct('disk'), isset($m['io']) ? $m['io'] . ' MB/s' : '—'],
+            [
+                'load ' . ($m['load'] ?? '—'),
+                isset($m['ramUsed'], $m['ramTotal']) ? self::metricSize($m['ramUsed']) . '/' . self::metricSize($m['ramTotal']) : '—',
+                isset($m['diskFree']) ? self::metricSize($m['diskFree']) . ' free' : '—',
+                $pct('busy') . ' util',
+            ],
+        ]);
+        return "<code>$text</code>";
     }
 
     public function updateMetricsWidget(): void
@@ -108,6 +148,7 @@ trait BotMetrics
             ]);
         }
         $description = strtolower((string) ($r['description'] ?? ''));
+        unset($widget['denied']);
         if (!empty($r['ok']) || ($id && str_contains($description, 'message is not modified'))) {
             $widget['id'] = $id ?: (int) ($r['result']['message_id'] ?? 0);
             unset($widget['retry']);
@@ -119,6 +160,9 @@ trait BotMetrics
         } elseif ($id && str_contains($description, 'message to edit not found')) {
             unset($widget['id']);
         } else {
+            if (str_contains($description, 'input_media_widget_not_allowed')) {
+                $widget['denied'] = true;
+            }
             $code = (int) ($r['error_code'] ?? 0);
             $delay = $code >= 400 && $code < 500 && $code !== 429 ? 3600 : 60;
             $widget['retry'] = time() + max($delay, (int) ($r['parameters']['retry_after'] ?? 0));

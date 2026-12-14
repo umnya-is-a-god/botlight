@@ -7,6 +7,7 @@ $i = [
     'exit local' => ['en' => 'Import on the server with <code>make exit-add NAME=de</code>. Never send keys here.', 'ru' => 'Импорт на сервере через <code>make exit-add NAME=de</code>. Не отправляйте ключи в чат.'],
     'exit enter' => ['en' => 'Enter domains, IPs or subnets separated by commas.', 'ru' => 'Введите домены, IP или подсети через запятую.'],
     'exit invalid' => ['en' => 'Invalid or duplicate destination. No changes applied.', 'ru' => 'Некорректный адрес или повтор. Изменения не применены.'],
+    'widget off' => ['en' => 'html widgets are disabled by telegram', 'ru' => 'Telegram отключил HTML-виджеты'],
     'server load' => ['en' => 'Server load', 'ru' => 'Нагрузка сервера'],
     'changing port' => ['en' => 'Applying port settings…', 'ru' => 'Применяю настройки порта…'],
     'port off' => ['en' => 'off', 'ru' => 'выключено'],

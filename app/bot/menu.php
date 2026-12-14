@@ -119,23 +119,22 @@ trait BotMenu
             $cron   = $this->dontshowcron ? '' : $this->i18n($cronOn ? 'on' : 'off') . ' cron';
             $main[] = 'v' . getenv('VER') . " $branch" . ($update ? ' (have updates)' : '');
 
-            if (!empty($conf['domain'])) {
-                $main[] = '';
-                if (!empty($conf['domain'])) {
-                    $main[] = "<blockquote>";
-                    array_push($main, ...$this->domainLines());
-                    $main[] = "</blockquote>";
-                } else {
-                    $main[] = $this->i18n('domain explain');
+            $widget = $this->getState()['widget'] ?? [];
+            $ownWidget = isset($widget['chat']) && $widget['chat'] === (int) ($this->input['chat'] ?? 0);
+            if (empty($widget['id']) || !empty($widget['retry']) || !$cronOn || !$ownWidget) {
+                $main[] = $this->metricsText($st['metrics'] ?? $this->serverMetrics());
+                if ($ownWidget && !empty($widget['denied'])) {
+                    $main[] = '<i>widget: ' . $this->i18n('widget off') . ' (INPUT_MEDIA_WIDGET_NOT_ALLOWED)</i>';
                 }
             }
 
-
-            $widget = $this->getState()['widget'] ?? [];
-            if (empty($widget['id']) || !empty($widget['retry']) || !$cronOn
-                || ($widget['chat'] ?? 0) !== (int) ($this->input['chat'] ?? 0)) {
-                $main[] = $this->metricsText($st['metrics'] ?? $this->serverMetrics());
+            if (!empty($conf['domain'])) {
+                $main[] = '';
+                $main[] = '<blockquote>';
+                array_push($main, ...$this->domainLines());
+                $main[] = '</blockquote>';
             }
+
             $ports  = $this->getPorts();
             $main[] = '';
 

@@ -51,19 +51,28 @@ $d = $b::diskCounters([
     '7 0 loop0 0 0 500 0 0 0 0 0 0 10 0',
 ]);
 check('whole disks only', $d === ['sda' => [2048, 420]]);
-$m = $b::usageDelta([0, 100, 25, ['sda' => [0, 0]]], [1000000000, 200, 100, $d]);
-check('CPU and I/O deltas', $m === ['cpu' => 25, 'io' => 1.0, 'busy' => 42]);
+$m = $b::usageDelta([0, 100, 25, ['sda' => [0, 0]], 10], [1000000000, 200, 100, $d, 40]);
+check('CPU and I/O deltas', $m === ['cpu' => 25, 'iowait' => 30, 'io' => 1.0, 'busy' => 42]);
 check('missing disks shown as unknown', $b::usageDelta([0, 0, 0, []], [1, 0, 0, []])['io'] === null);
-check('menu fallback', str_contains($b->metricsText($m), '1 MiB/s'));
+check('I/O wait threshold', str_contains($b->metricsText($m), '🔴 io'));
+$sample = ['cpu' => 14, 'load' => 0.15, 'ram' => 79, 'ramUsed' => 756.8 * 1048576, 'ramTotal' => 960.7 * 1048576,
+    'disk' => 43, 'diskFree' => 5.6 * 1073741824, 'io' => 0, 'busy' => 0, 'iowait' => 0];
+check('four aligned metric rows', $b->metricsText($sample) === "<code>🟢 cpu   14%     load 0.15\n🟢 ram   79%     756.8MB/960.7MB\n🟢 disk  43%     5.6GB free\n🟢 io    0 MB/s  0% util</code>");
+check('critical thresholds', substr_count($b->metricsText(['cpu' => 89, 'ram' => 90, 'disk' => 99, 'busy' => 90]), '🔴') === 3);
+check('missing readings stay neutral', substr_count($b->metricsText([]), '⚪') === 4);
+$b->input = ['chat' => 1];
+check('no unconfirmed widget error', !str_contains($b->menu(return: true)[0], 'INPUT_MEDIA_WIDGET_NOT_ALLOWED'));
 $b->reply = ['ok' => false, 'error_code' => 400, 'description' => 'INPUT_MEDIA_WIDGET_NOT_ALLOWED'];
 $b->updateMetricsWidget();
 $b->updateMetricsWidget();
 check('denied widget backs off', count($b->calls) === 1 && $b->state['widget']['retry'] >= time() + 3599);
+check('confirmed widget refusal shown in menu', str_contains($b->menu(return: true)[0], 'INPUT_MEDIA_WIDGET_NOT_ALLOWED'));
 $b->state['widget']['retry'] = time() - 1;
 $b->reply = ['ok' => true, 'result' => ['message_id' => 7]];
 $b->updateMetricsWidget();
 [$method, $request] = $b->calls[1];
 check('automatic retry', $method === 'sendWidget' && $b->state['widget']['id'] === 7);
+check('successful widget hides fallback and error', !preg_match('/INPUT_MEDIA_WIDGET_NOT_ALLOWED| MB\/s/', $b->menu(return: true)[0]));
 check('size limits', strlen($request['chat_data']) <= 1024 && strlen($request['html']) <= 32768);
 $services = json_decode($request['chat_data'], true)['services'];
 check('no nginx in widget', !array_key_exists('nginx', $services));
