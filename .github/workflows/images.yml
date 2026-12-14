@@ -123,7 +123,12 @@ jobs:
           echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
           for tag in "${{ matrix.branch }}" "${{ matrix.branch }}-$(date -u +%Y%m%d)"; do
               docker tag "botlight-test-${{ matrix.image }}" "$name:$tag"
-              docker push -q "$name:$tag"
+              # Retry transient registry failures (including "unknown blob").
+              for attempt in 1 2 3; do
+                  if docker push -q "$name:$tag"; then break; fi
+                  if [ "$attempt" -eq 3 ]; then exit 1; fi
+                  sleep "$((attempt * 10))"
+              done
           done
 
   # the registry keeps the last versions of each image, older ones go

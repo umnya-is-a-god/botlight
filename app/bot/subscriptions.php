@@ -540,6 +540,7 @@ trait BotSubscription
                 $c['route'] = $this->addRuleSet($c['route']);
                 $c['route'] = $this->createRuleSet($c['route'], $uid, $domain);
                 $c          = $this->singHttpClients($c);
+                $c          = $this->singRuleDns($c, $domain);
                 if (!empty($c['route']['rules'])) {
                     foreach ($c['route']['rules'] as $k => $v) {
                         if (count($v) == 1 && array_key_exists('outbound', $v)) {
@@ -655,37 +656,44 @@ trait BotSubscription
         $this->routes();
     }
 
+    // Split only the prefix. Ports and colons in the URL belong to the URL.
+    private function parseRuleSetKey(string $key): ?array
+    {
+        if (!preg_match('~^([^:]+):(?:(domain|ipcidr|classical):)?([^:]+):(https?://\S+)$~iD', $key, $m)) {
+            return null;
+        }
+        $path = (string) parse_url($m[4], PHP_URL_PATH);
+        return [$m[1], strtolower($m[2] ?: 'domain'), $m[3], $m[4], strtolower(pathinfo($path, PATHINFO_EXTENSION))];
+    }
+
     public function addClashRuleSet($c)
     {
         $p = $this->getPacConf();
-        if (!empty($p['rulessetlist']) && $c['add-rule-providers']) {
-            foreach ($p['rulessetlist'] as $k => $v) {
-                if (!empty($v)) {
-                    [$type, $behavior, $time, $url] = explode(':', $k, 4);
-                    if (preg_match('~\.(mrs|yaml|yml)$~', $url, $m)) {
-                        $c['rule-providers'][$url] = [
-                            'type'     => 'http',
-                            'url'      => $url,
-                            'interval' => (int) $time,
-                            'behavior' => $behavior,
-                            'format'   => $m[1],
-                        ];
-                        switch ($type) {
-                            case 'reject':
-                            case 'REJECT':
-                                array_unshift($c['rules'], [
-                                    'RULE-SET', $url, strtoupper($type)
-                                ]);
-                                break;
-
-                            default:
-                                array_splice($c['rules'], count($c['rules']) - 1, 0, [[
-                                    'RULE-SET', $url, strtoupper($type)
-                                ]]);
-                                break;
-                        }
-                    }
+        if (!empty($c['add-rule-providers'])) {
+            foreach (array_keys(array_filter($p['rulessetlist'] ?? [])) as $key) {
+                $set = $this->parseRuleSetKey($key);
+                if (!$set || !in_array($set[4], ['mrs', 'yaml', 'yml'], true)) {
+                    continue;
                 }
+                [$type, $behavior, $time, $url, $format] = $set;
+                if (!preg_match('/^(\d+)([smhd]?)$/D', $time, $interval) || (int) $interval[1] < 1) {
+                    continue;
+                }
+                $seconds = (int) $interval[1] * (['m' => 60, 'h' => 3600, 'd' => 86400][$interval[2]] ?? 1);
+                $target = match (strtolower($type)) {
+                    'reject', 'block' => 'REJECT',
+                    'direct', 'proxy', 'reject-drop' => strtoupper($type),
+                    default => $type,
+                };
+                $c['rule-providers'][$url] = [
+                    'type'     => 'http',
+                    'url'      => $url,
+                    'interval' => $seconds,
+                    'behavior' => $behavior,
+                    'format'   => $format === 'mrs' ? 'mrs' : 'yaml',
+                ];
+                $at = in_array($target, ['REJECT', 'REJECT-DROP'], true) ? 0 : max(0, count($c['rules']) - 1);
+                array_splice($c['rules'], $at, 0, [['RULE-SET', $url, $target]]);
             }
         }
         unset($c['add-rule-providers']);
@@ -814,6 +822,47 @@ trait BotSubscription
         return $c;
     }
 
+    // DoH itself and the server's own lists must bootstrap from the
+    // template's fixed IPv4 entry. Never use hosts-only DNS for GitHub.
+    public function singRuleDns(array $c, string $domain): array
+    {
+        $servers = $c['dns']['servers'] ?? [];
+        $byTag = array_column($servers, null, 'tag');
+        $hosts = $byTag['dns-hosts'] ?? [];
+        $ip = $hosts['predefined'][$domain] ?? null;
+        if (($hosts['type'] ?? '') !== 'hosts' || !filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)
+            || ($c['dns']['strategy'] ?? '') !== 'ipv4_only') {
+            return $c;
+        }
+        $resolver = ['server' => 'dns-hosts', 'strategy' => 'ipv4_only'];
+        foreach ($servers as $i => $server) {
+            if (($server['type'] ?? '') === 'https' && ($server['server'] ?? '') === $domain
+                && ($server['domain_resolver'] ?? '') === 'dns-hosts'
+                && !isset($server['tls']) && !isset($server['detour'])
+                && !filter_var($domain, FILTER_VALIDATE_IP)) {
+                // Reach DoH without a DNS lookup, preserving HTTPS certificate verification.
+                unset($c['dns']['servers'][$i]['domain_resolver']);
+                $c['dns']['servers'][$i]['server'] = $ip;
+                $c['dns']['servers'][$i]['tls'] = ['enabled' => true, 'server_name' => $domain];
+            }
+        }
+        $clients = array_column($c['http_clients'] ?? [], null, 'tag');
+        if (isset($clients['bot-rules']) || ($clients['direct'] ?? null) !== ['tag' => 'direct']) {
+            return $c;
+        }
+        $added = false;
+        foreach ($c['route']['rule_set'] ?? [] as $k => $set) {
+            if (($set['http_client'] ?? '') === 'direct' && parse_url($set['url'] ?? '', PHP_URL_HOST) === $domain) {
+                if (!$added) {
+                    $c['http_clients'][] = ['tag' => 'bot-rules', 'domain_resolver' => $resolver];
+                    $added = true;
+                }
+                $c['route']['rule_set'][$k]['http_client'] = 'bot-rules';
+            }
+        }
+        return $c;
+    }
+
     public function addRuleSet($route)
     {
         if (!empty($route['rules'])) {
@@ -825,24 +874,24 @@ trait BotSubscription
                 }
             }
             $p = $this->getPacConf();
-            if (!empty($p['rulessetlist'])) {
-                foreach ($p['rulessetlist'] as $k => $v) {
-                    if (!empty($v)) {
-                        [$type, $time, $url] = explode(':', $k, 3);
-                        if (preg_match('~\.srs$~', $url) && isset($t[$type]) && !empty($route['rules'][$t[$type]])) {
-                            $route['rule_set'][] = [
-                                "tag"             => $k,
-                                "type"            => "remote",
-                                "format"          => "binary",
-                                "url"             => $url,
-                                "http_client"     => "direct",
-                                // sing-box wants a duration ("86400s"); the list keeps plain seconds for mihomo
-                                "update_interval" => preg_match('~^\d+$~D', (string) $time) ? "{$time}s" : $time
-                            ];
-                            $route['rules'][$t[$type]]['rule_set'][] = $k;
-                        }
-                    }
+            foreach (array_keys(array_filter($p['rulessetlist'] ?? [])) as $k) {
+                $set = $this->parseRuleSetKey($k);
+                if (!$set || $set[4] !== 'srs') {
+                    continue;
                 }
+                [$type, , $time, $url] = $set;
+                if (!isset($t[$type])) {
+                    continue;
+                }
+                $route['rule_set'][] = [
+                    'tag' => $k,
+                    'type' => 'remote',
+                    'format' => 'binary',
+                    'url' => $url,
+                    'http_client' => 'direct',
+                    'update_interval' => preg_match('~^\d+$~D', $time) ? "{$time}s" : $time,
+                ];
+                $route['rules'][$t[$type]]['rule_set'][] = $k;
             }
             foreach ($route['rules'] as $k => $v) {
                 unset($route['rules'][$k]['addruleset']);

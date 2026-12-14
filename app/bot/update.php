@@ -307,11 +307,17 @@ trait BotUpdate
             return;
         }
         bot_write('/update/menu', '');
-        if (!preg_match('~^(-?\d{1,20}):(config|update|oc)$~D', $s, $m)
+        if (!preg_match('~^(-?\d{1,20}):(config|update|oc|ports)$~D', $s, $m)
             || !in_array((int) $m[1], array_map('intval', $this->config()['admin'] ?? []), true)) {
             return;
         }
         $this->input = ['chat' => (int) $m[1], 'from' => (int) $m[1], 'message_id' => null, 'callback_id' => false, 'callback' => false, 'message' => '', 'username' => ''];
+        if ($m[2] === 'ports') {
+            $this->time_status = 0;
+            $this->statusCache();
+            $this->ports();
+            return;
+        }
         if ($m[2] === 'oc') {
             $this->setUpstreamDomainOcserv($this->getPacConf()['domain'] ?? '');
             $this->time_status = 0;
@@ -321,7 +327,7 @@ trait BotUpdate
     }
 
     // hands a command to scripts/update.sh on the host: 1 update, 2 restart,
-    // 3 new images, 4 stop OpenConnect, 5 start OpenConnect
+    // 3 new images, 4 stop OpenConnect, 5 start OpenConnect, ad/dnstt:0/1 ports
     public function hostCommand($cmd, $draft)
     {
         // the menu with the button becomes the note (not a draft: Telegram

@@ -24,9 +24,9 @@ check() {
     shift
     if "$@"; then echo "ok   $what"; else echo "FAIL $what"; failed=$((failed + 1)); fi
 }
-# shellcheck disable=SC2317 # called through check
+# shellcheck disable=SC2317,SC2329 # called through check
 called() { grep -q "$1" "$tmp/calls"; }
-# shellcheck disable=SC2317
+# shellcheck disable=SC2317,SC2329
 not_called() { ! called "$1"; }
 
 # the bot's side of a backup (Bot::hostBackup): answers a request, logged
@@ -46,6 +46,15 @@ printf 'rm -rf /' > "$tmp/update/pipe"
 sleep 3
 check 'unknown command: containers not stopped' not_called 'docker compose down'
 check 'unknown command: dropped from the pipe' test ! -s "$tmp/update/pipe"
+
+printf 'ad:1' > "$tmp/update/pipe"
+sleep 2
+check 'publish only AdGuard' called 'make port-apply S=ad OPEN=1'
+check 'back to ports' grep -qx '0:ports' "$tmp/update/menu"
+printf 'xr:1' > "$tmp/update/pipe"
+sleep 2
+check 'no arbitrary service' not_called 'make port-apply S=xr'
+check 'no project restart for ports' not_called 'docker compose down'
 
 printf '4' > "$tmp/update/pipe"
 sleep 2

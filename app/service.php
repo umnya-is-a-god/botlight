@@ -10,6 +10,22 @@ require __DIR__ . '/i18n.php';
 
 $bot = new Bot($c['key'], $i);
 
+// A targeted port change recreates only DNSTT. Restore its runtime
+// configuration without running the other startup steps or sending a menu.
+if (PHP_SAPI === 'cli' && ($argv[1] ?? '') === 'dnstt') {
+    $bot->dnsttStart();
+    if (!empty($bot->getPacConf()['dnsttDomain']) && $bot->secret('dnsttPassword')) {
+        for ($i = 0; $i < 5; $i++) {
+            if ($bot->ssh('pgrep dnstt-server', 'dnstt')) {
+                exit(0);
+            }
+            sleep(1);
+        }
+        exit(1);
+    }
+    exit(0);
+}
+
 // each step on its own: one failing step must not stop the others
 // (or the start message and the menu)
 $steps = [

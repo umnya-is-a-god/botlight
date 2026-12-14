@@ -46,6 +46,7 @@ jobs:
       - name: bot features and restore
         run: |
           php tests/bot_features_test.php
+          php tests/monitor_test.php
           php tests/restore_test.php
           bash tests/image_versions_test.sh
       - name: Mini App sign-in
@@ -58,6 +59,7 @@ jobs:
       - name: update.sh
         run: |
           bash tests/update_sh_test.sh
+          bash tests/ports_test.sh
           bash tests/update_apply_test.sh
       - name: release.sh
         run: bash tests/release_test.sh

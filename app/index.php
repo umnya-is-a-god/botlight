@@ -53,7 +53,6 @@ switch (true) {
             $_GET[$k] = $v;
         }
         switch (is_string($_GET['t'] ?? null) ? $_GET['t'] : '') {
-            case 's':
             case 'si':
             case 'cl':
                 $bot->subscription();

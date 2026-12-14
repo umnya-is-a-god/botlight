@@ -16,6 +16,7 @@ require_once __DIR__ . '/bot/logs.php';
 require_once __DIR__ . '/bot/backup.php';
 require_once __DIR__ . '/bot/update.php';
 require_once __DIR__ . '/bot/admin.php';
+require_once __DIR__ . '/bot/metrics.php';
 require_once __DIR__ . '/bot/menu.php';
 
 class Bot
@@ -35,6 +36,7 @@ class Bot
         BotBackup,
         BotUpdate,
         BotAdmin,
+        BotMetrics,
         BotMenu;
 
     // nginx in ng and up runs with the config the bot writes into /data
@@ -344,8 +346,8 @@ class Bot
             case preg_match('~^/exportList (includelist|blocklist|warplist|rulessetlist|white|deny)$~', $this->input['callback'], $m):
                 $this->exportList($m[1]);
                 break;
-            case preg_match('~^/hidePort (\w+)$~', $this->input['callback'], $m):
-                $this->hidePort($m[1]);
+            case preg_match('~^/setPort (ad|dnstt) ([01])$~D', $this->input['callback'], $m):
+                $this->setPort($m[1], (bool) $m[2]);
                 break;
             case preg_match('~^/deleteYes (includelist|blocklist|warplist|rulessetlist|white|deny)$~', $this->input['callback'], $m):
                 $this->deleteYes($m[1]);
@@ -746,6 +748,7 @@ class Bot
                 'statusCache',
                 'checkImages',
                 'checkWarpStatus',
+                'updateMetricsWidget',
             ] as $step) {
                 try {
                     $this->$step();

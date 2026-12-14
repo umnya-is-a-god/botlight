@@ -21,6 +21,8 @@ start: # запуск контейнеров
 	IP=$(IP) VER=$(shell cat VERSION) docker compose --env-file ./.env --env-file ./override.env up -d --force-recreate --no-build --pull never $(if $(wildcard update/oc.disabled),--scale oc=0)
 	@# images no longer used: the bot's own only (quiet)
 	-@bash ./scripts/images.sh prune
+port-apply:
+	IP=$(IP) VER=$(shell cat VERSION) sh ./scripts/ports.sh "$(S)" "$(OPEN)"
 oc-start:
 	IP=$(IP) VER=$(shell cat VERSION) docker compose --env-file ./.env --env-file ./override.env up -d --no-deps --no-build --pull never oc
 u: preup start

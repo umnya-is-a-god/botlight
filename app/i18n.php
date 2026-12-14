@@ -1,6 +1,8 @@
 <?php
 
 $i = [
+    'server load' => ['en' => 'Server load', 'ru' => 'Нагрузка сервера'],
+    'changing port' => ['en' => 'Applying port settings…', 'ru' => 'Применяю настройки порта…'],
     'oc stop' => ['en' => 'Stop OpenConnect', 'ru' => 'Остановить OpenConnect'],
     'oc start' => ['en' => 'Start OpenConnect', 'ru' => 'Запустить OpenConnect'],
     'oc confirm' => ['en' => 'Stop OpenConnect? Sessions will end. Users and settings will be kept.', 'ru' => 'Остановить OpenConnect? Сеансы завершатся. Клиенты и настройки сохранятся.'],

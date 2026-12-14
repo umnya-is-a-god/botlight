@@ -83,6 +83,7 @@ back_to_menu() {
     local menu=config
     [ "$cmd" = 1 ] && menu=update
     if [[ "$cmd" = 4 || "$cmd" = 5 ]]; then menu=oc; fi
+    case "$cmd" in ad:0|ad:1|dnstt:0|dnstt:1) menu=ports ;; esac
     : > "$pwd/update/key"
     : > "$pwd/update/curl"
     _key=""
@@ -241,10 +242,10 @@ do
             && mv "$pwd/update/images.tmp" "$pwd/update/images" ) &
     fi
     cmd=$(tr -d '\r\n' 2>/dev/null < "$pwd/update/pipe")
-    # 1 update, 2 restart, 3 images, 4 stop OC, 5 start OC. Anything else
+    # 1 update, 2 restart, 3 images, 4/5 OC, ad/dnstt:0/1 ports. Anything else
     # is dropped before the containers are touched
     case "$cmd" in
-        ''|1|2|3|4|5) ;;
+        ''|1|2|3|4|5|ad:0|ad:1|dnstt:0|dnstt:1) ;;
         *)
             echo "update.sh: unknown command in update/pipe ignored" >&2
             : > "$pwd/update/pipe"
@@ -276,6 +277,19 @@ do
         : > "$pwd/update/pipe"
         : > "$pwd/update/target"
         backup_note=""
+
+        if [[ "$cmd" == *:* ]]; then
+            service=${cmd%:*}
+            if make port-apply "S=$service" "OPEN=${cmd#*:}"; then
+                report="$service: port closed"
+                [[ "$cmd" == *:1 ]] && report="$service: port published"
+            else
+                report="$service: port change failed, check service and bindings"
+            fi
+            tg sendMessage "{\"chat_id\":$_chat_id,\"text\":$(json_str "$report")}"
+            back_to_menu
+            continue
+        fi
 
         if [[ "$cmd" = 4 || "$cmd" = 5 ]]; then
             # Fixed service only. No Docker socket in the bot, no user-supplied arguments.
