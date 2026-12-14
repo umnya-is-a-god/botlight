@@ -417,12 +417,14 @@ trait BotAdguard
                     ['text' => $this->i18n('change password'), 'callback_data' => '/adguardpsswd'],
                     $this->secretsButton('adguard'),
                 ],
-                [['text' => 'ClientID' . ($clientId !== '' ? ": $clientId" : ''), 'callback_data' => '/setAdguardKey']],
+                [
+                    ['text' => 'ClientID' . ($clientId !== '' ? ": $clientId" : ''), 'callback_data' => '/setAdguardKey'],
+                    ['text' => $this->i18n('reset settings'), 'callback_data' => '/adguardreset'],
+                ],
                 [[
                     'text' => $this->i18n('allowed clients') . ' ' . $this->i18n($allowed ? 'on' : 'off'),
                     'callback_data' => '/adgAllowed',
                 ]],
-                [['text' => $this->i18n('reset settings'), 'callback_data' => '/adguardreset']],
                 [['text' => $this->i18n('back'), 'callback_data' => '/menu']],
             ],
         ];

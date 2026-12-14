@@ -870,7 +870,7 @@ class Bot
                     $line .= '  '; // Два пробела между столбцами
                 }
             }
-            $result[] = $line;
+            $result[] = rtrim($line);
         }
 
         return implode("\n", $result);

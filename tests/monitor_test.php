@@ -17,8 +17,12 @@ class MonitorBot extends Bot
     public function getPacConf() { return $this->settings; }
     public function getState(): array { return $this->state; }
     public function updateState(callable $fn): array { return $this->state = $fn($this->state); }
-    public function cachedStatus(): ?array { return ['xray' => true, 'adguard' => true]; }
-    public function ocDisabled(): bool { return true; }
+    public bool $ocOff = true;
+    public bool $dot = false;
+    public function gitState(): array { return ['behind' => 0, 'branch' => 'dev']; }
+    public function portSwitches(): array { return ['ad' => $this->dot, 'dnstt' => false]; }
+    public function cachedStatus(): ?array { return ['xray' => true, 'ocserv' => true, 'adguard' => true]; }
+    public function ocDisabled(): bool { return $this->ocOff; }
     public function cachedWarpStatus() { return 'off'; }
     public function serverMetrics(): array { return ['cpu' => 19, 'io' => 0]; }
     public function request($method, $data, $json_header = 0)
@@ -28,7 +32,19 @@ class MonitorBot extends Bot
     }
 }
 
-$b = new MonitorBot('', []);
+require __DIR__ . '/../app/i18n.php';
+$b = new MonitorBot('', $i);
+$b->ocOff = false;
+[$menu] = $b->menu(return: true);
+check('menu shows both 443 indicators and no nginx', !str_contains($menu, 'nginx')
+    && str_contains($menu, "🟢 Vless        🟢 443\n🟢 OpenConnect  🟢 443\n🟢 AdGuard      🔴 off"));
+check('port and automation columns aligned', str_contains($menu, "🔴 Warp\n\n🔴 autobackup   🔴 autoblock"));
+$b->ocOff = true;
+$b->dot = true;
+$b->language = 'ru';
+[$menu] = $b->menu(return: true);
+check('stopped OC and enabled DoT', str_contains($menu, "🔴 OpenConnect  🔴 выключено\n🟢 AdGuard      🟢 853"));
+$b->language = 'en';
 $d = $b::diskCounters([
     '8 0 sda 0 0 1000 0 0 0 1048 0 0 420 0',
     '8 1 sda1 0 0 1000 0 0 0 1048 0 0 420 0',
@@ -50,6 +66,7 @@ $b->updateMetricsWidget();
 check('automatic retry', $method === 'sendWidget' && $b->state['widget']['id'] === 7);
 check('size limits', strlen($request['chat_data']) <= 1024 && strlen($request['html']) <= 32768);
 $services = json_decode($request['chat_data'], true)['services'];
+check('no nginx in widget', !array_key_exists('nginx', $services));
 check('service status distinguishes disabled', $services['OC'] === null && $services['VLESS'] && !$services['WARP']);
 $b->reply = ['ok' => false, 'error_code' => 429, 'parameters' => ['retry_after' => 120]];
 $b->updateMetricsWidget();

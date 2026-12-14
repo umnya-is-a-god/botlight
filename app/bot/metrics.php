@@ -91,7 +91,6 @@ trait BotMetrics
             'VLESS' => !empty($st['xray']),
             'OC' => $this->ocDisabled() ? null : !empty($st['ocserv']),
             'AdGuard' => !empty($st['adguard']),
-            'nginx' => !empty($st['nginx']),
             'WARP' => $this->cachedWarpStatus() !== 'off',
         ];
         if (!empty($this->getPacConf()['dnsttDomain'])) {

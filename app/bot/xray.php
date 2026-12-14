@@ -961,12 +961,7 @@ trait BotXray
         $text[] = $this->i18n('Menu') . ' -> ' . $this->i18n('xray') . ' -> ' . $this->i18n('routes');
 
         $xr = $this->getXray();
-        $mode = $this->defaultExit($xr, $this->getPacConf());
         $data = [
-            [[
-                'text' => $this->i18n('exit global') . ' · ' . $this->exitLabel($mode, $this->exitNodes($xr)),
-                'callback_data' => '/ex global',
-            ]],
             [[
                 'text' => $this->i18n('exit destinations') . ' · ' . count($xr['exitRules'] ?? []),
                 'callback_data' => '/exRules',
@@ -976,7 +971,7 @@ trait BotXray
                 'callback_data' => "/xtlsblock",
             ]],
             [[
-                'text'          => $this->i18n('warp'),
+                'text'          => $this->i18n('warp list'),
                 'callback_data' => "/xtlswarp",
             ]],
             [[

@@ -74,7 +74,6 @@ trait BotMenu
         return [
             'time'    => time(),
             'metrics' => $this->serverMetrics(),
-            'nginx'   => $this->listening('up') && $this->listening('ng'),
             'xray'    => $this->listening('xr'),
             'ocserv'  => !$this->ocDisabled() && $this->listening('oc'),
             'adguard' => $this->adguardUp(),
@@ -142,22 +141,24 @@ trait BotMenu
 
             // DNSTT is opened with /dnstt; its status shows once it is set up
             $dnstt   = !empty($conf['dnsttDomain']) || !empty($ports['dnstt']['enable']);
+            $ocEnabled = !$this->ocDisabled();
+            $portLabel = fn(bool $enabled, $port) => $enabled
+                ? $this->i18n('on') . ' ' . $port
+                : $this->i18n('off') . ' ' . $this->i18n('port off');
             $status  = [
                 $this->i18n(!empty($st['xray']) ? 'on' : 'off') . ' ' . $this->i18n('xray'),
-                $this->i18n(!empty($st['ocserv']) ? 'on' : 'off') . ' ' . $this->i18n('ocserv'),
+                $this->i18n($ocEnabled && !empty($st['ocserv']) ? 'on' : 'off') . ' ' . $this->i18n('ocserv'),
                 $this->i18n(!empty($st['adguard']) ? 'on' : 'off') . ' ' . $this->i18n('ad_title'),
             ];
             $portcol = [
-                '443',
-                $this->ocDisabled() ? '—' : '443',
-                $this->i18n(!empty($ports['ad']['enable']) ? 'on' : 'off') . (!empty($ports['ad']['enable']) ? ' ' . $ports['ad']['port'] : ' ' . $this->i18n('port off')),
+                $portLabel(true, 443),
+                $portLabel($ocEnabled, 443),
+                $portLabel(!empty($ports['ad']['enable']), $ports['ad']['port']),
             ];
             if ($dnstt) {
                 $status[]  = $this->i18n(!empty($st['dnstt']) ? 'on' : 'off') . ' ' . $this->i18n('dnstt');
-                $portcol[] = $this->i18n(!empty($ports['dnstt']['enable']) ? 'on' : 'off') . (!empty($ports['dnstt']['enable']) ? ' ' . $ports['dnstt']['port'] : ' ' . $this->i18n('port off'));
+                $portcol[] = $portLabel(!empty($ports['dnstt']['enable']), $ports['dnstt']['port']);
             }
-            $status[] = $this->i18n(!empty($st['nginx']) ? 'on' : 'off') . ' nginx';
-            $portcol[] = '443';
             // on, plus (WARP+) or off
             $status[]  = $this->i18n($this->cachedWarpStatus() === 'off' ? 'off' : 'on') . ' ' . $this->i18n('warp');
             $portcol[] = '';
@@ -165,23 +166,21 @@ trait BotMenu
                 $status[]  = $this->i18n('on') . ' bridge';
                 $portcol[] = $conf['bridge'];
             }
-            $main[] = '<code>';
-            $main[] = $this->alignColumns([$status, $portcol]);
-            $main[] = '';
-            $main[] = $this->alignColumns([
+            // Keep the second column at the same offset across both groups.
+            $main[] = '<code>' . $this->alignColumns([
                 [
+                    ...$status, '',
                     $this->i18n($this->backupSchedule($conf['backup'] ?? '') ? 'on' : 'off') . ' autobackup',
                     $this->i18n(!empty($conf['autoupdate']) ? 'on' : 'off') . ' autoupdate',
                     $this->i18n(!empty($conf['autoscan']) ? 'on' : 'off') . ' autoscan',
                 ],
                 [
+                    ...$portcol, '',
                     $this->i18n(!empty($conf['autodeny']) ? 'on' : 'off') . ' autoblock' . (!empty($conf['deny']) ? ': ' . count($conf['deny']) : ''),
                     $this->i18n(!empty($conf['reset_monthly']) ? 'on' : 'off') . ' autoreset',
                     $cron,
                 ],
-            ]);
-            $main[] = '</code>';
-
+            ]) . '</code>';
         }
         $menu   = [
             'main' => [

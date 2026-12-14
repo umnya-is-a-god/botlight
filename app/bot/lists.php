@@ -262,6 +262,12 @@ trait BotLists
         $text[] = $this->i18n('Menu') . ' -> ' . $this->i18n('xray') . ' -> ' . $this->i18n('routes') . ' -> ' . $this->i18n('warp list');
 
         [$data] = $this->listPac('warplist', $page, 'xtlswarp');
+        $xr = $this->getXray();
+        $mode = $this->defaultExit($xr, $this->getPacConf());
+        array_unshift($data, [[
+            'text' => $this->i18n('exit global') . ' · ' . $this->exitLabel($mode, $this->exitNodes($xr)),
+            'callback_data' => '/ex global',
+        ]]);
         $data[] = [
             [
                 'text'          => $this->i18n('back'),

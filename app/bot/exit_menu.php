@@ -76,7 +76,7 @@ trait BotExitMenu
             $heading = $this->i18n('exit global');
             $current = $this->defaultExit($xr, $this->getPacConf());
             $options[] = 'rules';
-            $back = '/routes';
+            $back = '/xtlswarp';
         } elseif ($scope[0] === 'u') {
             $uid = substr($scope, 1);
             $i = $this->xrIndex($uid);
@@ -129,7 +129,7 @@ trait BotExitMenu
             if (isset($i)) {
                 $this->userXr($i);
             } elseif ($scope === 'global') {
-                $this->routes();
+                $this->xtlswarp();
             } else {
                 $this->exitRulesMenu();
             }

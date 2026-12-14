@@ -82,15 +82,17 @@ $ad = $b->adguardMenu();
 $panel = 'https://vpn.example.org/webapp' . $b->pacData['adminhash'] . '/';
 $controls = array_merge(...$ad['data']);
 check('AdGuard has exactly seven controls', array_map(fn($button) => $button['callback_data'] ?? $button['web_app']['url'], $controls)
-    === [$panel, '/adguardpsswd', '/secrets adguard', '/setAdguardKey', '/adgAllowed', '/adguardreset', '/menu']);
+    === [$panel, '/adguardpsswd', '/secrets adguard', '/setAdguardKey', '/adguardreset', '/adgAllowed', '/menu']);
+check('AdGuard ClientID and reset share a row', array_column($ad['data'][2], 'callback_data') === ['/setAdguardKey', '/adguardreset']
+    && array_column($ad['data'][3], 'callback_data') === ['/adgAllowed']);
 check('AdGuard no browser link or configured clients', !str_contains($ad['text'], 'https://')
-    && $controls[3]['text'] === 'ClientID' && str_ends_with($controls[4]['text'], $b->i18n('off')));
+    && $controls[3]['text'] === 'ClientID' && str_ends_with($controls[5]['text'], $b->i18n('off')));
 $b->pacData['letsencrypt'] = 'letsencrypt';
 $b->pacData['adguardkey'] = 'demo';
 $b->allowedClients = ['demo'];
 $controls = array_merge(...$b->adguardMenu()['data']);
 check('AdGuard Mini App secrets and active clients', $controls[2]['web_app']['url'] === $panel . 'secrets?s=adguard'
-    && $controls[3]['text'] === 'ClientID: demo' && str_ends_with($controls[4]['text'], $b->i18n('on')));
+    && $controls[3]['text'] === 'ClientID: demo' && str_ends_with($controls[5]['text'], $b->i18n('on')));
 unset($b->pacData['letsencrypt'], $b->pacData['adguardkey']);
 $old = "camouflage = true\n camouflage_realm = \"old\"\ncamouflage_secret = \"demo\"\n";
 $new = $b->ocservConf($old);
@@ -104,11 +106,18 @@ $b->xray();
 check('CDN shown for WS', str_contains(json_encode($b->buttons), 'addLinkDomain'));
 unset($b->pacData['bridge']);
 $b->pacData['transport'] = 'Reality';
-$b->xtlswarp();
-check('WARP list has no mode switch', !preg_match('~warpMode|ex global~', json_encode($b->buttons)));
+$click('/routes');
+$routes = array_column(array_merge(...$b->buttons), 'callback_data');
+check('routes links to WARP list without duplicate selector', in_array('/xtlswarp', $routes, true) && !in_array('/ex global', $routes, true));
+$click('/xtlswarp');
+check('WARP list starts with default exit', $b->buttons[0][0]['callback_data'] === '/ex global');
+$click('/ex global');
+check('back to WARP list', end($b->buttons)[0]['callback_data'] === '/xtlswarp');
 $click("/ex u$uid");
 check('inherited server shown by domain', str_contains($b->buttons[0][0]['text'], 'vpn.example.org'));
 $click('/ex global node-de');
+check('selection returns to updated WARP list', $b->buttons[0][0]['callback_data'] === '/ex global'
+    && str_contains($b->buttons[0][0]['text'], '↗ de'));
 $click("/ex u$uid");
 check('inherited external node shown by alias', str_contains($b->buttons[0][0]['text'], '↗ de'));
 $click("/ex u$uid node-nl");

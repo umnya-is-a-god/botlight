@@ -545,7 +545,7 @@ DNS-over-HTTPS с IP:
     ],
     'warp list'  => [
         'en' => 'warp list',
-        'ru' => 'warp',
+        'ru' => 'Список WARP',
     ],
     'rulesset list'  => [
         'en' => 'rulesset list',
