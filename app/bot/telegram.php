@@ -99,7 +99,7 @@ trait BotTelegram
     {
         $this->tg ??= curl_init();
         $ch = $this->tg;
-        $repeatable = in_array($method, ['getUpdates', 'editMessageText', 'answerCallbackQuery', 'deleteMessage', 'getFile', 'getMyName', 'setMyCommands', 'deleteWebhook'], true);
+        $repeatable = in_array($method, ['getUpdates', 'editMessageText', 'editMessageReplyMarkup', 'answerCallbackQuery', 'deleteMessage', 'getFile', 'getMyName', 'setMyCommands', 'deleteWebhook'], true);
         for ($try = 1; $try <= 2; $try++) {
             // the options of the previous request go, the connection and the cached address stay
             curl_reset($ch);
@@ -351,6 +351,9 @@ trait BotTelegram
         ];
         if (!empty($extra)) {
             $data['reply_markup'] = json_encode($extra);
+        }
+        if ($this->ocPending && $this->ocPending[0] === (int) $chat && $this->ocPending[1] === (int) $message_id) {
+            $this->ocPending = null;
         }
         return $this->request('editMessageText', $data);
     }

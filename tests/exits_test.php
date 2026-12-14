@@ -35,7 +35,8 @@ class ExitTestBot extends Bot
 }
 
 ob_start();
-$b = new ExitTestBot('', []);
+require __DIR__ . '/../app/i18n.php';
+$b = new ExitTestBot('', $i);
 $b->ip = '192.0.2.10';
 $xr = bot_read_json(__DIR__ . '/../config/xray.json');
 $uid = $b->uuid();
@@ -100,13 +101,32 @@ check('ocserv keeps client URL without browser login', !str_contains($new, 'camo
     && str_contains($new, 'camouflage_secret = "demo"') && $new === $b->ocservConf($new));
 $b->pacData['bridge'] = 'example.org';
 $b->xray();
+check('exit HTTPS setup prompt', str_contains(json_encode($b->buttons), 'exitHttps'));
+$b->pacData['letsencrypt'] = 'letsencrypt';
+$b->xray();
+check('owner Mini App', in_array($panel . 'exits', array_column(array_column(array_merge(...$b->buttons), 'web_app'), 'url'), true));
+foreach ([[1, -1], [2, 2]] as [$from, $chat]) {
+    $b->input['from'] = $from;
+    $b->input['chat'] = $chat;
+    $b->xray();
+    check("no exit management in group or for secondary admin $from", !str_contains(json_encode($b->buttons), '/exits'));
+}
+$b->input['from'] = $b->input['chat'] = 1;
+unset($b->pacData['letsencrypt']);
+$b->xray();
 check('no CDN or empty rows with Reality and a bridge', !str_contains(json_encode($b->buttons), 'addLinkDomain') && !in_array([], $b->buttons, true));
 $b->pacData['transport'] = 'Websocket';
 $b->xray();
 check('CDN shown for WS', str_contains(json_encode($b->buttons), 'addLinkDomain'));
 unset($b->pacData['bridge']);
 $b->pacData['transport'] = 'Reality';
+$b->pacData['warplist'] = ['test.org' => false, 'example.org' => true];
+$b->pacData['blocklist'] = ['example.net' => true];
 $click('/routes');
+$counts = array_column(array_merge(...$b->buttons), 'text', 'callback_data');
+check('routes totals include disabled', $counts['/xtlswarp'] === 'WARP · 2' && str_ends_with($counts['/xtlsblock'], ' · 1')
+    && str_ends_with($counts['/xtlsrulesset'], ' · 0'));
+unset($b->pacData['warplist'], $b->pacData['blocklist']);
 $routes = array_column(array_merge(...$b->buttons), 'callback_data');
 check('routes links to WARP list without duplicate selector', in_array('/xtlswarp', $routes, true) && !in_array('/ex global', $routes, true));
 $click('/xtlswarp');

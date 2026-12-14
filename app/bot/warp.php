@@ -93,15 +93,24 @@ trait BotWarp
         }
         // up is not enough: Cloudflare must see the traffic come through WARP
         $works = 'for i in 1 2 3 4 5; do wgcf trace 2>/dev/null | grep -qE "^warp=(on|plus)$" && exit 0; sleep 2; done; echo "WARP does not answer through the new profile" >&2; exit 1';
+        $checkProxy = function () use (&$log, $show) {
+            $show($log . 'checking SOCKS…');
+            $ok = $this->warpStatus() !== 'off';
+            $log .= $ok ? "SOCKS ok\n" : "SOCKS check failed\n";
+            $show($log);
+            return $ok;
+        };
         // the previous profile stays in old/ until the new one is up
         // (start_wp.sh goes back to it if the container restarts meanwhile)
         if (!$step('switching to the new profile', 'cd /etc/warp && wg-quick down /etc/warp/wgcf-profile.conf > /dev/null 2>&1; rm -rf old && mkdir old && { [ ! -f wgcf-profile.conf ] || cp -p wgcf-account.toml wgcf-profile.conf old/; } && mv new/wgcf-account.toml new/wgcf-profile.conf . && rmdir new')
             || !$step('starting warp', $up)
-            || !$step('checking warp', $works)) {
+            || !$step('checking warp', $works)
+            || !$checkProxy()) {
             // the new profile does not work here: the previous one back
             if ($step('back to the previous profile', 'cd /etc/warp && wg-quick down /etc/warp/wgcf-profile.conf > /dev/null 2>&1; rm -rf new; [ ! -f old/wgcf-profile.conf ] || cp -p old/wgcf-account.toml old/wgcf-profile.conf . ; ' . $up)) {
                 $this->ssh('rm -rf /etc/warp/old', 'wp');
             }
+            $this->checkWarpStatus(true);
             return $this->warp();
         }
         $this->ssh('rm -rf /etc/warp/old', 'wp');
@@ -119,43 +128,67 @@ trait BotWarp
         $this->warp();
     }
 
-    /**
-     * The WARP check goes through the tunnel and takes seconds, so the cron
-     * loop (service container) runs it once a minute and keeps the answer
-     * in a file (status, then the exit: address · country (data centre));
-     * the menus only read it. One failed check is not enough for off: a
-     * request through WARP now and then takes longer than the timeout.
-     */
-    public function checkWarpStatus($force = false)
+    protected function warpCacheFile(): string
     {
-        if ($force || empty($this->time_warp_status) || time() - $this->time_warp_status > 60) {
-            $this->time_warp_status = time();
-            $f     = '/logs/.warp_status';
-            $trace = $this->warpTrace();
-            $st    = $this->warpStatus($trace);
-            if ($st === 'off' && !$force && ++$this->warp_fails < 2 && is_file($f)) {
-                // the previous answer stays, still fresh for cachedWarpStatus()
-                @touch($f);
-                return;
-            }
-            $this->warp_fails = 0;
-            $exit = $st === 'off' ? '' : ($trace['ip'] ?? '?') . ' · ' . ($trace['loc'] ?? '?') . ' (' . ($trace['colo'] ?? '?') . ')';
-            file_put_contents("$f.tmp", "$st\n$exit\n");
-            rename("$f.tmp", $f);
-        }
+        return '/logs/.warp_status';
     }
 
-    // [status, exit]; no answer for 3 minutes (cron stopped): treat as off
+    // Only the active peer endpoint is returned, never WireGuard keys or the profile.
+    public function warpEndpoint(): string
+    {
+        $endpoint = trim((string) $this->ssh("wg show all endpoints | awk 'NR == 1 {print \$3}'", 'wp'));
+        if (preg_match('/^([0-9.]+):([0-9]{1,5})$/D', $endpoint, $m)
+            && filter_var($m[1], FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) && $m[2] > 0 && $m[2] <= 65535) {
+            return $endpoint;
+        }
+        return '';
+    }
+
+    public function checkWarpStatus($force = false)
+    {
+        if (!$force && time() - (int) $this->time_warp_status <= 60) {
+            return;
+        }
+        $this->time_warp_status = time();
+        $f = $this->warpCacheFile();
+        $trace = $this->warpTrace();
+        $st = $this->warpStatus($trace);
+        // Ignore one transient error. A confirmed non-WARP exit is never healthy.
+        if ($st === 'off' && !isset($trace['warp']) && !$force && ++$this->warp_fails < 2 && $this->cachedWarpStatus() !== 'off') {
+            return;
+        }
+        $this->warp_fails = 0;
+        $reason = '';
+        $exit = '';
+        if ($st !== 'off') {
+            $ip = filter_var($trace['ip'] ?? '', FILTER_VALIDATE_IP) ?: '?';
+            $loc = preg_match('/^[A-Z]{2}$/D', $trace['loc'] ?? '') ? $trace['loc'] : '?';
+            $colo = preg_match('/^[A-Z]{3}$/D', $trace['colo'] ?? '') ? $trace['colo'] : '?';
+            $exit = "$ip · $loc ($colo)";
+        } elseif (isset($trace['warp'])) {
+            $reason = 'inactive';
+        } elseif (in_array($trace['errno'] ?? 0, [5, 7], true)) {
+            $reason = 'proxy';
+        } else {
+            // An IP-only success does not prove that domain traffic works.
+            $reason = $this->warpStatus($this->warpTrace('1.1.1.1')) !== 'off' ? 'domain' : 'trace';
+        }
+        $endpoint = $this->warpEndpoint();
+        bot_write($f, "$st\n$exit\n$endpoint\n$reason\n");
+    }
+
+    // Read older two-line caches too. Do not retain stale successes.
     public function cachedWarp(): array
     {
-        $f = '/logs/.warp_status';
+        $f = $this->warpCacheFile();
+        clearstatcache(true, $f);
         if (is_file($f) && time() - filemtime($f) < 180) {
-            $l = explode("\n", (string) file_get_contents($f));
-            if (preg_match('~^\w+$~', trim($l[0]))) {
-                return [trim($l[0]), trim($l[1] ?? '')];
+            $lines = file($f, FILE_IGNORE_NEW_LINES);
+            if (in_array($lines[0] ?? '', ['on', 'plus', 'off'], true)) {
+                return array_pad($lines, 4, '');
             }
         }
-        return ['off', ''];
+        return ['off', '', '', 'stale'];
     }
 
     public function cachedWarpStatus()
@@ -163,23 +196,30 @@ trait BotWarp
         return $this->cachedWarp()[0];
     }
 
-    // on, plus (WARP+) or off, from warpTrace() (made now if not given)
     public function warpStatus(?array $trace = null)
     {
         $trace ??= $this->warpTrace();
-        return preg_match('~^\w+$~', $trace['warp'] ?? '') ? $trace['warp'] : 'off';
+        return in_array($trace['warp'] ?? '', ['on', 'plus'], true) ? $trace['warp'] : 'off';
     }
 
-    /**
-     * Cloudflare's trace (key => value: warp, ip, loc, colo, ...) through
-     * the WARP socks proxy, like Xray's warp outbound (the name is resolved
-     * by microsocks); a request through WARP can take a few seconds.
-     * 1.1.1.1 does not work here: HTTP redirects, HTTPS hangs
-     */
-    public function warpTrace(): array
+    // Same SOCKS listener as Xray, including remote DNS. Never bypass it
+    // through NO_PROXY. Neither SSH to xr nor a curl executable is required.
+    public function warpTrace(string $host = 'cloudflare.com'): array
     {
-        $st = $this->ssh('curl -s -m 8 -x socks5h://wp:1080 https://cloudflare.com/cdn-cgi/trace', 'xr');
-        preg_match_all('~^(\w+)=(.*)$~m', (string) $st, $m);
+        $ch = curl_init("https://$host/cdn-cgi/trace");
+        curl_setopt_array($ch, [
+            CURLOPT_PROXY => 'socks5h://10.10.0.13:1080',
+            CURLOPT_NOPROXY => '',
+            CURLOPT_IPRESOLVE => CURL_IPRESOLVE_V4,
+            CURLOPT_CONNECTTIMEOUT => 5,
+            CURLOPT_TIMEOUT => 8,
+            CURLOPT_RETURNTRANSFER => true,
+        ]);
+        $body = curl_exec($ch);
+        if (!is_string($body) || curl_getinfo($ch, CURLINFO_RESPONSE_CODE) !== 200) {
+            return ['errno' => curl_errno($ch)];
+        }
+        preg_match_all('~^(warp|ip|loc|colo)=(.*)$~m', $body, $m);
         return array_combine($m[1], array_map('trim', $m[2]));
     }
 
@@ -193,8 +233,12 @@ trait BotWarp
         $this->syncWarpProfile();
         $text[] = $this->i18n('Menu') . ' -> ' . $this->i18n('warp');
         // from the cron check (checkWarpStatus): a check now takes seconds
-        [$st, $exit] = $this->cachedWarp();
+        [$st, $exit, $endpoint, $reason] = $this->cachedWarp();
         $text[] = 'status: ' . ($st === 'off' ? $this->i18n('off') . ' off' : $this->i18n('on') . ' ' . ($st === 'plus' ? 'WARP+' : 'on'));
+        $text[] = 'endpoint: ' . ($endpoint !== '' ? htmlspecialchars($endpoint) : '—');
+        if ($st === 'off' && in_array($reason, ['stale', 'inactive', 'proxy', 'domain', 'trace'], true)) {
+            $text[] = $this->i18n("warp $reason");
+        }
         if ($st !== 'off' && $exit !== '') {
             // where the traffic leaves WARP: address, country, Cloudflare data centre
             $text[] = 'exit: ' . htmlspecialchars($exit);
@@ -207,6 +251,7 @@ trait BotWarp
             ],
             $this->secretsButton('warp'),
         ];
+        $data[] = [['text' => $this->i18n('warp check'), 'callback_data' => '/warpCheck']];
         $data[] = [
             [
                 'text'          => $this->i18n('back'),

@@ -322,11 +322,8 @@ trait BotUpdate
             $this->setUpstreamDomainOcserv($this->getPacConf()['domain'] ?? '');
             $this->time_status = 0;
             $this->statusCache();
-            if (isset($m[3])) {
-                [$text, $buttons] = $this->menu('oc', false, true);
-                $this->update($this->input['chat'], (int) $m[3], $text, $buttons);
-                return;
-            }
+            $this->refreshOcButton((int) $m[1], (int) ($m[3] ?? 0));
+            return;
         }
         $this->menu($m[2]);
     }
@@ -339,12 +336,14 @@ trait BotUpdate
         // for Android crashed on those);
         // the cron's autoupdate has no menu, a new message then
         $id = (int) ($this->input['message_id'] ?? 0);
-        if ($id) {
-            $this->update($this->input['chat'], $id, $draft);
-        } else {
-            $id = (int) ($this->send($this->input['from'], $draft)['result']['message_id'] ?? 0);
+        if ($draft !== null) {
+            if ($id) {
+                $this->update($this->input['chat'], $id, $draft);
+            } else {
+                $id = (int) ($this->send($this->input['from'], $draft)['result']['message_id'] ?? 0);
+            }
+            bot_write('/update/reload_message', "{$this->input['from']}:" . ($id ?: ''));
         }
-        bot_write('/update/reload_message', "{$this->input['from']}:" . ($id ?: ''));
         // the token for the "bot started" message; cleared by update.sh
         bot_write('/update/key', $this->key, 0600);
         bot_write('/update/curl', json_encode([

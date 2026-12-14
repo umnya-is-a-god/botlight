@@ -49,15 +49,3 @@ parameters:
 			identifier: variable.undefined
 			count: 1
 			path: app/task.php
-
-		-
-			message: '#^Variable \$bot might not be defined\.$#'
-			identifier: variable.undefined
-			count: 15
-			path: app/webapp.php
-
-		-
-			message: '#^Variable \$path might not be defined\.$#'
-			identifier: variable.undefined
-			count: 2
-			path: app/webapp.php

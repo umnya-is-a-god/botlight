@@ -30,6 +30,9 @@ trait BotLists
         }
         $p = $this->getPacConf();
         $p[$type] = $list;
+        if ($type === 'includelist') {
+            unset($_SESSION['pacSearch']);
+        }
         $this->setPacConf($p);
         $this->backXtlsList($type);
     }
@@ -75,6 +78,9 @@ trait BotLists
             if ($wrong) {
                 $this->send($this->input['chat'], 'not added: ' . htmlspecialchars(implode(', ', $wrong)));
             }
+            if ($type === 'includelist' && count($wrong) < count($domains)) {
+                unset($_SESSION['pacSearch']);
+            }
             $conf[$type] ??= [];
             ksort($conf[$type]);
             $this->setPacConf($conf);
@@ -109,6 +115,17 @@ trait BotLists
         }
     }
 
+    public function filterPac(string $query): void
+    {
+        $query = trim(mb_substr(str_replace(["\r", "\n"], ' ', $query), 0, 253));
+        if ($query === '') {
+            unset($_SESSION['pacSearch']);
+        } else {
+            $_SESSION['pacSearch'] = $query;
+        }
+        $this->pacMenu();
+    }
+
     public function pacMenu($page = 0)
     {
         // the domain list goes into the subscriptions (~pac~ in templates)
@@ -132,6 +149,9 @@ trait BotLists
     {
         $c = $this->getPacConf();
         unset($c[$type]);
+        if ($type === 'includelist') {
+            unset($_SESSION['pacSearch']);
+        }
         $this->setPacConf($c);
         switch ($type) {
             case 'includelist':
@@ -312,6 +332,23 @@ trait BotLists
             ],
         ];
         $domains = $this->getPacConf()[$type] ?? [];
+        $query = '';
+        if ($type === 'includelist') {
+            $query = $_SESSION['pacSearch'] ?? '';
+            if ($query !== '') {
+                $domains = array_filter($domains, static fn($key) =>
+                    mb_stripos((string) $key, $query) !== false ||
+                    mb_stripos((string) idn_to_utf8((string) $key), $query) !== false, ARRAY_FILTER_USE_KEY);
+            }
+            $search = [[
+                'text' => '🔍 ' . ($query === '' ? $this->i18n('pac search') : mb_strimwidth($query, 0, 32, '…') . ' (' . count($domains) . ')'),
+                'callback_data' => '/pacSearch',
+            ]];
+            if ($query !== '') {
+                $search[] = ['text' => '✖ ' . $this->i18n('pac reset'), 'callback_data' => '/pacClear'];
+            }
+            $data[] = $search;
+        }
         if (!empty($domains)) {
             $all     = (int) ceil(count($domains) / $this->limit);
             $page    = min($page, $all - 1);
@@ -350,6 +387,10 @@ trait BotLists
                     ],
                 ];
             }
+            // Bulk actions always apply to the entire list.
+            if ($query !== '') {
+                return [$data, ''];
+            }
             $data[] = [
                 [
                     'text'          => $this->i18n('delete all'),
@@ -364,7 +405,7 @@ trait BotLists
                     'callback_data' => "/importList $type",
                 ],
             ];
-        } else {
+        } elseif ($query === '') {
             $data[] = [
                 [
                     'text'          => $this->i18n('import'),

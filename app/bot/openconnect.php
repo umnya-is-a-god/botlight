@@ -48,6 +48,9 @@ trait BotOpenconnect
         if (!$this->applyConfig(BOT_DATA . '/ocserv/ocserv.conf', $this->ocservConf((string) $conf), 'oc', $test)) {
             return false;
         }
+        if ($this->ocDisabled()) {
+            return true;
+        }
         $this->ssh('pkill ocserv', 'oc');
         $pac = $this->getPacConf();
         if ($this->secret('ocserv') !== '' && !empty($this->getHashSubdomain('oc'))) {
@@ -135,7 +138,10 @@ trait BotOpenconnect
         return is_dir('/update/oc.disabled');
     }
 
-    public function ocPower(string $action, bool $confirmed)
+    // A delayed host response must not reopen a menu the user has left.
+    private ?array $ocPending = null;
+
+    public function ocPower(string $action)
     {
         if (!$this->mainAdminOnly()) {
             return;
@@ -144,16 +150,24 @@ trait BotOpenconnect
         if ($start !== $this->ocDisabled()) {
             return $this->menu('oc');
         }
-        if (!$start && !$confirmed) {
-            return $this->update($this->input['chat'], $this->input['message_id'], $this->i18n('oc confirm'), [
-                [['text' => $this->i18n('yes'), 'callback_data' => '/ocPower stop yes']],
-                [['text' => $this->i18n('back'), 'callback_data' => '/menu oc']],
-            ]);
-        }
-        if (trim((string) @file_get_contents('/update/pipe')) !== '') {
+        if (($this->ocPending[2] ?? 0) > time() || trim((string) @file_get_contents('/update/pipe')) !== '') {
             return $this->answer($this->input['callback_id'], 'Busy', true);
         }
-        $this->hostCommand($start ? '5' : '4', 'OpenConnect…');
+        $this->hostCommand($start ? '5' : '4', null);
+        $this->ocPending = [(int) $this->input['chat'], (int) $this->input['message_id'], time() + 60];
+    }
+
+    public function refreshOcButton(int $chat, int $id): void
+    {
+        if (!$this->ocPending || $this->ocPending[0] !== $chat || $this->ocPending[1] !== $id) {
+            return;
+        }
+        $this->ocPending = null;
+        $this->request('editMessageReplyMarkup', [
+            'chat_id' => $chat,
+            'message_id' => $id,
+            'reply_markup' => json_encode(['inline_keyboard' => $this->ocMenu()['data']]),
+        ]);
     }
 
     public function ocMenu()
@@ -168,10 +182,6 @@ trait BotOpenconnect
                 'text' => $this->i18n($disabled ? 'off' : 'on'),
                 'callback_data' => $disabled ? '/ocPower start' : '/ocPower stop',
             ]];
-        }
-        if ($disabled) {
-            $data[] = [['text' => $this->i18n('back'), 'callback_data' => '/menu']];
-            return ['text' => $text[0], 'data' => $data];
         }
         // the login link (with the camouflage secret) and the password: in
         // the Mini App (secrets), here only masked

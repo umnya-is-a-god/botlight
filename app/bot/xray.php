@@ -881,12 +881,14 @@ trait BotXray
                 'callback_data' => "/templates clash",
             ],
         ]));
-        $data[] = [
-            [
-                'text'          => $this->i18n('routes'),
-                'callback_data' => "/routes",
-            ],
-        ];
+        $routes = [['text' => $this->i18n('routes'), 'callback_data' => '/routes']];
+        if ($this->isMainAdmin() && (int) $this->input['chat'] === (int) $this->input['from']) {
+            $launch = $this->nginxGetTypeCert()
+                ? ['web_app' => ['url' => 'https://' . $this->getDomain() . '/webapp' . $this->getAdminHash() . '/exits']]
+                : ['callback_data' => '/exitHttps'];
+            $routes[] = ['text' => $this->i18n('exit nodes')] + $launch;
+        }
+        $data[] = $routes;
         $on = $off = 0;
         foreach ($c['inbounds'][0]['settings']['clients'] as $k => $v) {
             if (!empty($v['off'])) {
@@ -961,25 +963,26 @@ trait BotXray
         $text[] = $this->i18n('Menu') . ' -> ' . $this->i18n('xray') . ' -> ' . $this->i18n('routes');
 
         $xr = $this->getXray();
+        $pac = $this->getPacConf();
         $data = [
             [[
                 'text' => $this->i18n('exit destinations') . ' · ' . count($xr['exitRules'] ?? []),
                 'callback_data' => '/exRules',
             ]],
             [[
-                'text'          => $this->i18n('routes block'),
+                'text'          => $this->i18n('routes block') . ' · ' . count($pac['blocklist'] ?? []),
                 'callback_data' => "/xtlsblock",
             ]],
             [[
-                'text'          => $this->i18n('warp list'),
+                'text'          => $this->i18n('warp list') . ' · ' . count($pac['warplist'] ?? []),
                 'callback_data' => "/xtlswarp",
             ]],
             [[
-                'text'          => $this->i18n('rulesset'),
+                'text'          => $this->i18n('rulesset') . ' · ' . count($pac['rulessetlist'] ?? []),
                 'callback_data' => "/xtlsrulesset",
             ]],
             [[
-                'text'          => $this->i18n('happ routing') . ': ' . (!empty($this->getPacConf()['happrouting']) ? 'MYrouting' : $this->i18n('off')),
+                'text'          => $this->i18n('happ routing') . ': ' . (!empty($pac['happrouting']) ? 'MYrouting' : $this->i18n('off')),
                 'callback_data' => '/happRouting',
             ]],
         ];

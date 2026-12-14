@@ -8,6 +8,10 @@
  * Nothing here is cached.
  */
 
+if (!isset($bot, $path) || !$bot->web) {
+    http_response_code(404);
+    exit;
+}
 header('Cache-Control: no-store');
 header('X-Content-Type-Options: nosniff');
 
@@ -20,11 +24,34 @@ if (!str_starts_with($path, "$base/")) {
 }
 $route = substr($path, strlen($base));
 $post  = ($_SERVER['REQUEST_METHOD'] ?? '') === 'POST';
-$admin = $post ? webapp_admin($bot->webSecrets(), $_POST['initData'] ?? null) : null;
+$admin = $post && $route !== '/exits' ? webapp_admin($bot->webSecrets(), $_POST['initData'] ?? null) : null;
 $templateTypes = ['sing', 'clash'];
 $js = JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_UNESCAPED_UNICODE;
 
 switch ($route) {
+    case '/exits':
+        if (!$post) {
+            require __DIR__ . '/exit_page.php';
+            break;
+        }
+        header('Content-Type: application/json');
+        require_once __DIR__ . '/exit_socket.php';
+        if (($_SERVER['CONTENT_TYPE'] ?? '') !== 'application/json' || (int) ($_SERVER['CONTENT_LENGTH'] ?? 0) > EXIT_MAX_REQUEST) {
+            http_response_code(400);
+            echo '{"error":"invalid"}';
+            break;
+        }
+        $request = json_decode((string) file_get_contents('php://input', false, null, 0, EXIT_MAX_REQUEST + 1), true, 6);
+        $ws = $bot->webSecrets();
+        $owner = (int) ($ws['admins'][0] ?? 0);
+        if (!$owner || webapp_admin($ws, $request['initData'] ?? null) !== $owner) {
+            http_response_code(403);
+            echo '{"error":"denied"}';
+            break;
+        }
+        echo json_encode(exit_submit($request));
+        break;
+
     // AdGuard panel: the cookie nginx checks on /adguard<admin path>/
     case '/check':
         if ($admin === null) {

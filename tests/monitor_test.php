@@ -18,6 +18,10 @@ class MonitorBot extends Bot
     public function getState(): array { return $this->state; }
     public function updateState(callable $fn): array { return $this->state = $fn($this->state); }
     public bool $ocOff = true;
+    public array $commands = [];
+    public function hostCommand($cmd, $draft) { $this->commands[] = [$cmd, $draft]; }
+    public function getClientsOc() { return ['test']; }
+    public function secret(string $name): string { return ''; }
     public bool $dot = false;
     public function gitState(): array { return ['behind' => 0, 'branch' => 'dev']; }
     public function portSwitches(): array { return ['ad' => $this->dot, 'dnstt' => false]; }
@@ -45,6 +49,29 @@ $b->language = 'ru';
 [$menu] = $b->menu(return: true);
 check('stopped OC and enabled DoT', str_contains($menu, "🔴 OpenConnect  🔴 выключено\n🟢 AdGuard      🟢 853"));
 $b->language = 'en';
+$b->input = ['chat' => 1, 'from' => 1, 'message_id' => 7, 'callback_id' => 1, 'callback' => '/ocPower stop', 'message' => ''];
+$b->settings += ['oc_domain' => 'vpn', 'domain' => 'example.org', 'adminhash' => 'test'];
+$b->ocOff = false;
+$on = $b->ocMenu();
+$b->action();
+check('OC one click, no prompt or replacement text', $b->commands === [['4', null]] && !$b->calls);
+$b->ocOff = true;
+$b->refreshOcButton(1, 7);
+$off = $b->ocMenu();
+check('OC keeps clients and settings', $on['text'] === $off['text'] && array_slice($on['data'], 1) === array_slice($off['data'], 1)
+    && str_contains(json_encode($off), 'ocUser') && $off['data'][0][0] === ['text' => '🔴', 'callback_data' => '/ocPower start']);
+check('OC only edits original keyboard', count($b->calls) === 1 && $b->calls[0][0] === 'editMessageReplyMarkup'
+    && $b->calls[0][1]['message_id'] === 7 && json_decode($b->calls[0][1]['reply_markup'], true)['inline_keyboard'] === $off['data']);
+$b->input['callback'] = '/ocPower start';
+$b->action();
+$b->update(1, 7, 'other menu');
+$b->refreshOcButton(1, 7);
+check('OC does not reopen after leaving', $b->commands[1] === ['5', null] && count($b->calls) === 2);
+$b->input['from'] = 2;
+$b->action();
+check('OC main admin only', count($b->commands) === 2);
+$b->calls = [];
+$b->input = [];
 $d = $b::diskCounters([
     '8 0 sda 0 0 1000 0 0 0 1048 0 0 420 0',
     '8 1 sda1 0 0 1000 0 0 0 1048 0 0 420 0',
@@ -90,6 +117,26 @@ $b->reply = ['ok' => true, 'result' => ['message_id' => 9]];
 $b->updateMetricsWidget();
 check('current main admin only', $b->calls[4][1]['chat_id'] === 2 && $b->calls[4][0] === 'sendWidget');
 
+$b->input = ['chat' => 2, 'from' => 2, 'message_id' => 42, 'callback_id' => 1, 'callback' => '/metrics 0', 'message' => ''];
+$rows = $b->configMenu()['data'];
+$preferences = array_values(array_filter($rows, fn($row) => in_array('/menu lang', array_column($row, 'callback_data'), true)));
+check('widget switch in language row', in_array('/metrics 0', array_column($preferences[0], 'callback_data'), true));
+$b->action();
+check('switch removes current widget', empty($b->state['widget']) && in_array('deleteMessage', array_column($b->calls, 0), true));
+$count = count($b->calls);
+$b->updateMetricsWidget();
+[$menu] = $b->menu(return: true);
+check('disabled skips updates and preserves services', count($b->calls) === $count && !str_contains($menu, ' cpu ') && str_contains($menu, 'Vless'));
+$b->input['callback'] = '/metrics 1';
+$b->input['from'] = 3;
+$b->action();
+check('secondary admin cannot enable widget', !$b->metricsEnabled());
+$b->input['from'] = 2;
+$b->action();
+check('enabling restores text before next widget update', str_contains($b->menu(return: true)[0], ' cpu '));
+$b->updateMetricsWidget();
+check('enabling resumes refresh', end($b->calls)[0] === 'sendWidget');
+
 $b->settings['rulessetlist'] = array_fill_keys([
     'proxy:12h:https://example.org/list.srs',
     'direct:domain:86400:https://example.org:8443/two.srs',
@@ -123,4 +170,39 @@ $b->importListFile('', 'rulessetlist');
 $sing = $b->addRuleSet(bot_read_json(__DIR__ . '/../config/sing.json')['route']);
 check('SRS in seconds imported without enabled column', count($sing['rule_set']) === 1
     && $sing['rule_set'][0]['url'] === $url && $sing['rule_set'][0]['update_interval'] === '86400s');
+$b->limit = 1;
+$b->settings['includelist'] = ['unrelated.org' => true, 'one.example' => true, 'two.example' => false, 'xn--e1afmkfd.xn--p1ai' => true];
+$b->input = ['from' => 2, 'chat' => 2, 'message_id' => 8, 'callback_id' => 7, 'message' => '', 'callback' => '/pacMenu 0'];
+$buttons = function () use ($b) {
+    $rows = json_decode(end($b->calls)[1]['reply_markup'], true)['inline_keyboard'];
+    return array_column(array_merge(...$rows), 'text', 'callback_data');
+};
+$b->action();
+check('PAC search available', isset($buttons()['/pacSearch']));
+$b->filterPac('EXAMPLE');
+check('PAC before pagination, includes disabled', $buttons()['/pacSearch'] === '🔍 EXAMPLE (2)' && isset($buttons()['/pacMenu 1'])
+    && !isset($buttons()['/deleteAll includelist']));
+$b->input['callback'] = '/pacMenu 1';
+$b->action();
+$id = $b->shortId('two.example');
+check('filtered page has stable id', isset($buttons()["/changeincludelist $id 1"]));
+$b->input['callback'] = "/changeincludelist $id 1";
+$b->action();
+check('toggle correct result', $b->settings['includelist']['two.example'] && isset($buttons()['/pacClear']));
+$b->input['callback'] = "/deleteincludelist $id 1";
+$b->action();
+check('delete clamps page', !isset($b->settings['includelist']['two.example']) && $buttons()['/pacSearch'] === '🔍 EXAMPLE (1)');
+$b->filterPac('ПРИМЕР');
+check('unicode search', $buttons()['/pacSearch'] === '🔍 ПРИМЕР (1)');
+$b->filterPac('nothing');
+check('empty result can be reset', $buttons()['/pacSearch'] === '🔍 nothing (0)' && isset($buttons()['/pacClear']));
+foreach (['warplist', 'blocklist', 'rulessetlist'] as $type) {
+    check("no search outside PAC: $type", !str_contains(json_encode($b->listPac($type, 0, 'test')), 'pacSearch'));
+}
+$b->input['callback'] = '/pacClear';
+$b->action();
+check('reset all pages', isset($buttons()['/pacMenu 2']) && !isset($buttons()['/pacClear']));
+$b->filterPac('nothing');
+$b->addInclude('new.example', 'includelist');
+check('adding domain clears filter', !isset($_SESSION['pacSearch']));
 done();

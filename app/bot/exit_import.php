@@ -1,6 +1,6 @@
 <?php
 
-// Only the local CLI imports credentials. Build a restricted outbound from
+// The CLI and private Mini App worker share this importer. Build a restricted outbound from
 // supported connection fields, never accept arbitrary Xray settings or hooks.
 trait BotExitImport
 {

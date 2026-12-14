@@ -73,7 +73,7 @@ trait BotMenu
     {
         return [
             'time'    => time(),
-            'metrics' => $this->serverMetrics(),
+            'metrics' => $this->metricsEnabled() ? $this->serverMetrics() : null,
             'xray'    => $this->listening('xr'),
             'ocserv'  => !$this->ocDisabled() && $this->listening('oc'),
             'adguard' => $this->adguardUp(),
@@ -121,7 +121,7 @@ trait BotMenu
 
             $widget = $this->getState()['widget'] ?? [];
             $ownWidget = isset($widget['chat']) && $widget['chat'] === (int) ($this->input['chat'] ?? 0);
-            if (empty($widget['id']) || !empty($widget['retry']) || !$cronOn || !$ownWidget) {
+            if ($this->metricsEnabled($conf) && (empty($widget['id']) || !empty($widget['retry']) || !$cronOn || !$ownWidget)) {
                 $main[] = $this->metricsText($st['metrics'] ?? $this->serverMetrics());
                 if ($ownWidget && !empty($widget['denied'])) {
                     $main[] = '<i>widget: ' . $this->i18n('widget off') . ' (INPUT_MEDIA_WIDGET_NOT_ALLOWED)</i>';
@@ -202,7 +202,7 @@ trait BotMenu
                                 'callback_data' => "/menu adguard",
                             ],
                             [
-                                'text'          => $this->i18n('pac'),
+                                'text'          => $this->i18n('pac') . ' · ' . count($conf['includelist'] ?? []),
                                 'callback_data' => "/pacMenu 0",
                             ],
                         ],
@@ -479,7 +479,7 @@ trait BotMenu
             ],
         ];
 
-        $data[] = [
+        $preferences = [
             [
                 'text'          => $this->i18n('lang'),
                 'callback_data' => "/menu lang",
@@ -489,6 +489,14 @@ trait BotMenu
                 'callback_data' => "/enterPage",
             ],
         ];
+        if ($this->isMainAdmin()) {
+            $enabled = $this->metricsEnabled($conf);
+            $preferences[] = [
+                'text' => $this->i18n('load widget') . ' ' . $this->i18n($enabled ? 'on' : 'off'),
+                'callback_data' => $enabled ? '/metrics 0' : '/metrics 1',
+            ];
+        }
+        $data[] = $preferences;
         $data[] = [
             [
                 'text'          => $this->i18n('export'),

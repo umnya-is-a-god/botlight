@@ -358,6 +358,12 @@ class Bot
             case preg_match('~^/deleteYes (includelist|blocklist|warplist|rulessetlist|white|deny)$~', $this->input['callback'], $m):
                 $this->deleteYes($m[1]);
                 break;
+            case preg_match('~^/pacSearch$~', $this->input['callback']):
+                $this->prompt($this->i18n('pac phrase'), $this->i18n('pac phrase'), 'filterPac');
+                break;
+            case preg_match('~^/pacClear$~', $this->input['callback']):
+                $this->filterPac('');
+                break;
             case preg_match('~^/pacMenu (\d+)$~', $this->input['callback'], $m):
                 $this->pacMenu($m[1]);
                 break;
@@ -423,7 +429,7 @@ class Bot
                 $this->changeCamouflage();
                 break;
             case preg_match('~^/ocPower (start|stop)( yes)?$~', $this->input['callback'], $m):
-                $this->ocPower($m[1], !empty($m[2]));
+                $this->ocPower($m[1]);
                 break;
             case preg_match('~^/changeOcDomain$~', $this->input['callback'], $m):
                 $this->changeOcDomain();
@@ -476,6 +482,9 @@ class Bot
                 break;
             case preg_match('~^/setSSL (letsencrypt)( yes)?$~', $this->input['callback'], $m):
                 $this->setSSL($m[1], !empty($m[2]));
+                break;
+            case preg_match('~^/metrics ([01])$~D', $this->input['callback'], $m):
+                $this->setMetricsEnabled((bool) $m[1]);
                 break;
             case preg_match('~^/lang (\w+)$~', $this->input['callback'], $m):
                 $this->setLang($m[1]);
@@ -542,6 +551,10 @@ class Bot
             case preg_match('~^/domain$~', $this->input['callback'], $m):
                 $this->domain();
                 break;
+            case preg_match('~^/warpCheck$~', $this->input['callback']):
+                $this->checkWarpStatus(true);
+                $this->warp();
+                break;
             case preg_match('~^/warp$~', $this->input['callback'], $m):
                 $this->warp();
                 break;
@@ -556,6 +569,9 @@ class Bot
                 break;
             case preg_match('~^/xtlsblock(?: (\d+))?$~', $this->input['callback'], $m):
                 $this->xtlsblock(($m[1] ?? null) ?: 0);
+                break;
+            case $this->input['callback'] === '/exitHttps':
+                $this->answer($this->input['callback_id'], $this->i18n('exit https'), true);
                 break;
             case preg_match('~^/exRules(?: (\d+))?$~D', $this->input['callback'], $m):
                 $this->exitRulesMenu((int) ($m[1] ?? 0));

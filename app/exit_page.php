@@ -1,0 +1,192 @@
+<?php
+if (!isset($bot) || !$bot->web) {
+    http_response_code(404);
+    exit;
+}
+// The form receives no node credentials from the server. Keep third-party
+// scripts off this page and send the launch data and import only in a POST.
+$nonce = base64_encode(random_bytes(18));
+header('Content-Type: text/html; charset=utf-8');
+header('Referrer-Policy: no-referrer');
+header("Content-Security-Policy: default-src 'none'; script-src 'nonce-$nonce'; style-src 'nonce-$nonce'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors https://web.telegram.org https://*.telegram.org");
+?>
+<!doctype html>
+<html lang="<?= $bot->language === 'ru' ? 'ru' : 'en' ?>">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title><?= htmlspecialchars($bot->i18n('exit nodes')) ?></title>
+<style nonce="<?= $nonce ?>">
+:root{color-scheme:light dark;--bg:#eff3f8;--card:#fff;--line:#d5dfeb;--ink:#17283c;--hint:#516478;--accent:#1266b5;--red:#b52230}
+@media(prefers-color-scheme:dark){:root{--bg:#101b28;--card:#1b2b3c;--line:#35485d;--ink:#eff6fc;--hint:#afc3d6;--accent:#65baff;--red:#ff9396}}
+*{box-sizing:border-box}
+body{max-width:560px;margin:0 auto;padding:18px 16px calc(28px + env(safe-area-inset-bottom));background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,sans-serif}
+h1{font-size:24px;margin:0}h2{font-size:18px;margin:0 0 12px}
+p{margin:6px 0 12px;color:var(--hint);font-size:14px}
+section,form{padding:16px;border:1px solid var(--line);border-radius:16px;background:var(--card);margin-top:14px}
+label{display:block;font-weight:600;margin:12px 0 5px}
+button,input,textarea{font:inherit;border:1px solid var(--line);border-radius:10px;color:inherit;padding:10px 12px;background:var(--card);min-height:44px}
+input,textarea{width:100%;font-size:16px}textarea{resize:vertical;font:14px/1.4 monospace}textarea:not(:placeholder-shown){-webkit-text-security:disc}
+button{color:var(--accent);cursor:pointer;font-weight:600}
+button:disabled{opacity:.5;cursor:default}
+.primary{flex:1;background:#1266b5;color:white;border-color:transparent}
+.danger,#status.error{color:var(--red)}
+.actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
+.node{border-top:1px solid var(--line);padding:12px 0}
+.node:last-child{padding-bottom:0}
+small{display:block;color:var(--hint);margin-top:3px}
+#status{overflow-wrap:anywhere;font-weight:600;color:var(--accent)}
+dialog{max-width:min(90%,420px);border:1px solid var(--line);background:var(--card);color:inherit;border-radius:16px}
+dialog::backdrop{background:#0007}
+</style>
+</head>
+<body>
+<h1><?= htmlspecialchars($bot->i18n('exit nodes')) ?></h1>
+<p id="status" role="status" aria-live="polite">…</p>
+<main hidden>
+<form autocomplete="off">
+<h2 id="heading"></h2>
+<label for="alias" id="nameLabel"></label>
+<input id="alias" placeholder="de" maxlength="12" pattern="[a-z][a-z0-9_\-]{0,11}" required autocapitalize="none" spellcheck="false">
+<small id="hint"></small>
+<label id="sourceLabel" for="source"></label>
+<textarea id="source" rows="3" maxlength="32768" autocapitalize="none" spellcheck="false" autocorrect="off" placeholder="vless://…" required></textarea>
+<label for="file" id="fileLabel"></label>
+<input type="file" id="file" accept=".conf">
+<p id="notice"></p>
+<div class="actions"><button type="submit" class="primary" id="save"></button><button type="button" id="cancel" hidden></button></div>
+</form>
+<section><h2 id="listTitle"></h2><div id="nodes"></div></section>
+</main>
+<dialog><h2 id="question"></h2><p id="warning"></p><div class="actions"><button id="no"></button><button id="yes" class="danger"></button></div></dialog>
+<script nonce="<?= $nonce ?>">
+'use strict';
+const text = (en, ru) => document.documentElement.lang === 'ru' ? ru : en;
+const byId = id => document.getElementById(id);
+const form = document.querySelector('form'), main = document.querySelector('main'), dialog = document.querySelector('dialog');
+const alias = byId('alias'), source = byId('source'), file = byId('file');
+const launch = new URLSearchParams(location.hash.slice(1));
+const initData = launch.get('tgWebAppData');
+const add = text('Add node', 'Добавить ноду'), replace = text('Replace', 'Заменить'), remove = text('Remove', 'Удалить');
+const errors = {
+    denied: text('Open this screen from the main administrator’s private chat.', 'Откройте экран из личного чата главного администратора с ботом.'),
+    invalid: text('Check the name and VLESS link or single-peer WireGuard profile.', 'Проверьте имя и ссылку VLESS или профиль WireGuard с одним пиром.'),
+    used: text('Reassign the node before removal.', 'Сначала снимите назначения этой ноды.'),
+    duplicate: text('Name already taken. Use Replace.', 'Имя занято. Используйте «Заменить».'),
+    stale: text('The list changed. Reopen this screen.', 'Список изменился. Откройте экран заново.'),
+    offline: text('No response. Reopen to check the list before retrying.', 'Нет ответа. Откройте список заново перед повторной попыткой.'),
+    failed: text('Could not apply the configuration. Check Xray.', 'Не удалось применить настройки. Проверьте Xray.')
+};
+byId('nameLabel').textContent = text('Node name', 'Имя ноды');
+byId('hint').textContent = text('Start with a–z. Up to 12 characters, a–z, 0–9, _ or -.', 'До 12 знаков (a–z, 0–9, _ и -). Начните с буквы.');
+byId('sourceLabel').textContent = text('VLESS link or WireGuard profile', 'Ссылка VLESS или профиль WireGuard');
+byId('fileLabel').textContent = text('Or choose a .conf file', 'Или выберите файл .conf');
+byId('listTitle').textContent = text('Saved nodes', 'Сохранённые ноды');
+byId('notice').textContent = text('Saving briefly restarts Xray. Assign the exit separately in Vless.', 'При сохранении Xray перезапустится. Назначьте выход отдельно в Vless.');
+byId('cancel').textContent = byId('no').textContent = text('Cancel', 'Отмена');
+let revision = '', editing = '', pending = false;
+function status(message, error = false) {
+    byId('status').textContent = message;
+    byId('status').classList.toggle('error', error);
+}
+function edit(name = '') {
+    form.reset();
+    source.required = true;
+    editing = alias.value = name;
+    alias.readOnly = !!name;
+    byId('heading').textContent = name ? replace + ' · ' + name : add;
+    byId('save').textContent = name ? replace : add;
+    byId('cancel').hidden = !name;
+}
+function confirmAction(label, name, apply) {
+    byId('question').textContent = label + ' · ' + name + '?';
+    byId('warning').textContent = text('Xray will restart. Active connections may close.', 'Xray перезапустится. Активные соединения могут прерваться.');
+    byId('yes').textContent = label;
+    byId('yes').onclick = () => { dialog.close(); apply(); };
+    dialog.showModal();
+}
+function render(nodes) {
+    const list = byId('nodes');
+    list.replaceChildren();
+    if (!nodes.length) list.textContent = text('No nodes yet', 'Нод пока нет');
+    for (const {name, protocol, used} of nodes) {
+        const row = document.createElement('div'), label = document.createElement('strong');
+        row.className = 'node';
+        label.textContent = name + ' · ' + (protocol === 'vless' ? 'VLESS' : 'WireGuard');
+        row.append(label);
+        if (used) {
+            const info = document.createElement('small');
+            info.textContent = text('In use', 'Используется');
+            row.append(info);
+        }
+        const actions = document.createElement('div');
+        actions.className = 'actions';
+        const change = document.createElement('button');
+        change.textContent = replace;
+        change.onclick = () => { edit(name); source.focus(); window.scrollTo(0,0); };
+        actions.append(change);
+        if (!used) {
+            const del = document.createElement('button');
+            del.className = 'danger';
+            del.textContent = remove;
+            del.onclick = () => confirmAction(remove, name, () => request('remove', name));
+            actions.append(del);
+        }
+        row.append(actions);
+        list.append(row);
+    }
+}
+async function request(action, name = '') {
+    if (pending) return;
+    if (!initData) return status(errors.denied, true);
+    pending = true;
+    main.inert = true;
+    status(action === 'list' ? '…' : text('Applying…', 'Применяю…'));
+    window.scrollTo(0,0);
+    try {
+        let input = '';
+        if (action === 'add' || action === 'replace') {
+            const selected = file.files[0];
+            if (selected && selected.size > 32768) return status(errors.invalid, true);
+            input = selected ? await selected.text() : source.value.trim();
+            if (!input) return status(errors.invalid, true);
+        }
+        const response = await fetch(location.pathname, {
+            method:'POST', headers:{'Content-Type':'application/json'}, redirect:'error', credentials:'omit', cache:'no-store',
+            body:JSON.stringify({action, name, input, revision, initData})
+        });
+        const result = await response.json();
+        if (result.error) {
+            if (result.error === 'denied') main.hidden = true;
+            return status(errors[result.error] || errors.failed, true);
+        }
+        revision = result.revision;
+        render(result.nodes);
+        edit();
+        main.hidden = false;
+        status(action === 'list' ? '' : name + ' · ' + (action === 'remove' ? text('Removed', 'Удалено') : text('Saved', 'Сохранено')));
+    } catch {
+        status(errors.offline, true);
+    } finally {
+        source.value = file.value = '';
+        source.required = true;
+        pending = main.inert = false;
+    }
+}
+file.onchange = () => { source.required = !file.files.length; if (file.files.length) source.value = ''; };
+source.oninput = () => { file.value = ''; source.required = true; };
+byId('cancel').onclick = () => edit();
+byId('no').onclick = () => dialog.close();
+form.onsubmit = e => {
+    e.preventDefault();
+    if (editing) confirmAction(replace, editing, () => request('replace', editing));
+    else request('add', alias.value);
+};
+window.addEventListener('pagehide', () => edit());
+const ready = JSON.stringify({eventType:'web_app_ready', eventData:{}});
+if (window.TelegramWebviewProxy) window.TelegramWebviewProxy.postEvent('web_app_ready', '{}');
+else if (window.parent !== window) window.parent.postMessage(ready, 'https://web.telegram.org');
+else if (window.external && window.external.notify) window.external.notify(ready);
+request('list');
+</script>
+</body></html>

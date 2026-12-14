@@ -108,8 +108,50 @@ trait BotMetrics
         return "<code>$text</code>";
     }
 
+    public function metricsEnabled(?array $conf = null): bool
+    {
+        $conf ??= $this->getPacConf();
+        return (bool) ($conf['metrics_enabled'] ?? true);
+    }
+
+    public function setMetricsEnabled(bool $enabled): void
+    {
+        if (!$this->mainAdminOnly()) {
+            return;
+        }
+        $conf = $this->getPacConf();
+        if ($enabled !== $this->metricsEnabled($conf)) {
+            $conf['metrics_enabled'] = $enabled;
+            $this->setPacConf($conf);
+            if (!$enabled) {
+                $this->clearMetricsWidget();
+            }
+        }
+        $this->menu('config');
+    }
+
+    private function clearMetricsWidget(): void
+    {
+        if (empty($this->getState()['widget'])) {
+            return;
+        }
+        $widget = [];
+        $this->updateState(function ($s) use (&$widget) {
+            $widget = $s['widget'] ?? [];
+            unset($s['widget']);
+            return $s;
+        });
+        if (!empty($widget['id']) && (int) ($widget['chat'] ?? 0) === (int) ($this->config()['admin'][0] ?? 0)) {
+            $this->delete($widget['chat'], $widget['id']);
+        }
+    }
+
     public function updateMetricsWidget(): void
     {
+        if (!$this->metricsEnabled()) {
+            $this->clearMetricsWidget();
+            return;
+        }
         $chat = (int) ($this->config()['admin'][0] ?? 0);
         if ($chat <= 0) {
             return;
