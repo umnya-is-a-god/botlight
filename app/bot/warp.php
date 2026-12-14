@@ -58,13 +58,13 @@ trait BotWarp
                 $msg = (int) ($this->send($chat, $text)['result']['message_id'] ?? 0);
             }
         };
-        // a step in the wp container: the error (exit code, stderr) is shown, not the output
+        // a step in the wp container: only the exit code is safe to show, wgcf errors may contain secrets
         $step = function ($label, $cmd) use (&$log, $show) {
             $log .= "$label...";
             $show($log);
             $r  = $this->sshRun($cmd, 'wp');
             $ok = $r['rc'] === 0;
-            $log .= $ok ? " ok\n" : "\n" . htmlspecialchars(trim($r['err']) ?: ($r['rc'] === null ? 'no connection to wp' : "exit code {$r['rc']}")) . "\n";
+            $log .= $ok ? " ok\n" : "\n" . ($r['rc'] === null ? 'no connection to wp' : "exit code {$r['rc']}") . "\n";
             $show($log);
             return $ok;
         };

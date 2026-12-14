@@ -298,7 +298,7 @@ trait BotUpdate
     /**
      * scripts/update.sh is done (update, restart, images): the menu the
      * admin started from, as a new message under its report. It leaves
-     * "chat:menu" in ./update/menu; read once, for an admin only.
+     * "chat:menu" or "chat:oc:message" in ./update/menu; read once, for an admin only.
      */
     public function menuAfterHost()
     {
@@ -307,7 +307,7 @@ trait BotUpdate
             return;
         }
         bot_write('/update/menu', '');
-        if (!preg_match('~^(-?\d{1,20}):(config|update|oc|ports)$~D', $s, $m)
+        if (!preg_match('~^(-?\d{1,20}):(config|update|oc|ports)(?::([1-9]\d{0,18}))?$~D', $s, $m)
             || !in_array((int) $m[1], array_map('intval', $this->config()['admin'] ?? []), true)) {
             return;
         }
@@ -322,6 +322,11 @@ trait BotUpdate
             $this->setUpstreamDomainOcserv($this->getPacConf()['domain'] ?? '');
             $this->time_status = 0;
             $this->statusCache();
+            if (isset($m[3])) {
+                [$text, $buttons] = $this->menu('oc', false, true);
+                $this->update($this->input['chat'], (int) $m[3], $text, $buttons);
+                return;
+            }
         }
         $this->menu($m[2]);
     }

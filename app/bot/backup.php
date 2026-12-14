@@ -233,7 +233,7 @@ trait BotBackup
                 'private' => bot_read(BOT_DATA . '/dnstt/server.key'),
                 'public'  => bot_read(BOT_DATA . '/dnstt/server.pub'),
             ] : false,
-            'xray'          => $this->getXray(),
+            'xray'          => $this->withoutExitNodes($this->getXray()),
             'oc'            => bot_read(BOT_DATA . '/ocserv/ocserv.conf'),
             'ocu'           => bot_read(BOT_DATA . '/ocserv/ocserv.passwd'),
             'xraystats'     => $this->getXrayStats(),
@@ -387,6 +387,8 @@ trait BotBackup
         if (!empty($json['xray'])) {
             $out[] = 'update xray';
             $this->update($this->input['chat'], $this->input['message_id'], implode("\n", $out));
+            // Never install exit credentials from a backup. Unresolved aliases are blocked.
+            $json['xray']['outbounds'] = array_values($this->exitNodes($this->getXray()));
             if (!$this->restartXray($json['xray'])) {
                 if ($local) {
                     throw new RuntimeException('xray config rejected');

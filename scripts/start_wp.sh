@@ -23,12 +23,12 @@ esac
 # to a private address. Replies and loopback (Docker DNS) stay allowed.
 # Flushed first: the rules are not added twice if this runs again in the
 # same network namespace.
-iptables -F OUTPUT
+iptables -F OUTPUT || exit 1
 iptables -A OUTPUT -o lo -j ACCEPT
 iptables -A OUTPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
 for net in 0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 169.254.0.0/16 172.16.0.0/12 \
     192.0.0.0/24 192.168.0.0/16 198.18.0.0/15 224.0.0.0/3; do
-    iptables -A OUTPUT -d $net -j REJECT
+    iptables -A OUTPUT -d $net -j REJECT || exit 1
 done
 
 mkdir -p "$WGCF_DIR"
@@ -85,9 +85,8 @@ echo "[warp] Starting WireGuard (WARP)..."
 until ip link show wgcf-profile > /dev/null 2>&1; do
     # no DNS line: wg-quick would call resolvconf, which refuses to touch
     # the resolv.conf Docker manages (Alpine 3.24) and the interface is
-    # torn down. Names are resolved by Docker DNS anyway.
-    sed -i '/^DNS *=/d' "$WGCF_CONF"
-    wg-quick up "$WGCF_CONF" && break
+    # torn down. Normalize existing and restored profiles as well.
+    sh /scripts/warp_profile.sh "$WGCF_CONF" && wg-quick up "$WGCF_CONF" && break
     if [ -f old/wgcf-profile.conf ]; then
         echo "[warp] the profile does not come up, back to the previous one"
         cp -p old/wgcf-account.toml old/wgcf-profile.conf . && rm -rf old
@@ -97,7 +96,4 @@ until ip link show wgcf-profile > /dev/null 2>&1; do
 done
 
 echo "[warp] Starting microsocks on port $SOCKS_PORT..."
-# -b 0.0.0.0: outgoing connections over IPv4, the address family WARP has
-# here (the profile is stripped of IPv6); without it microsocks takes the
-# first address of a name, which can be IPv6 and fail
-exec microsocks -p "$SOCKS_PORT" -b 0.0.0.0
+exec sh /scripts/warp_proxy.sh

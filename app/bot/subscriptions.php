@@ -518,7 +518,7 @@ trait BotSubscription
                 break;
         }
         $c = json_decode($this->replaceTags(json_encode($c), [
-            '"~pac~"'        => json_encode(array_keys(array_filter(($pac['includelist'] ?? null) ?: []))),
+            '"~pac~"'        => json_encode(array_keys(array_filter($pac['includelist'] ?? []) + ($xr['exitRules'] ?? []))),
             '"~block~"'      => json_encode(array_keys(array_filter(($pac['blocklist'] ?? null) ?: []))),
             '"~warp~"'       => json_encode(array_keys(array_filter(($pac['warplist'] ?? null) ?: []))),
             '~dns~'          => "https://$domain/dns-query$hash/$uid",
@@ -722,8 +722,10 @@ trait BotSubscription
 
                             default:
                                 echo yaml_emit(['payload' => array_map(function($e) {
-                                    if (preg_match('~^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}(/\d{1,2})?$~', $e, $m)) {
-                                        return "IP-CIDR,$e" . (empty($m[1]) ? '/32' : '');
+                                    if ($this->validIpOrCidr($e)) {
+                                        $ipv6 = str_contains($e, ':');
+                                        $cidr = str_contains($e, '/') ? $e : $e . ($ipv6 ? '/128' : '/32');
+                                        return ($ipv6 ? 'IP-CIDR6,' : 'IP-CIDR,') . $cidr;
                                     } else {
                                         return "DOMAIN-SUFFIX,$e";
                                     }
@@ -923,11 +925,12 @@ trait BotSubscription
         header('Content-Type: application/binary');
         foreach ($rules as $k => $v) {
             if (array_key_exists('domain_suffix', $v)) {
+                $domains = $ips = [];
                 foreach ($v['domain_suffix'] as $j) {
-                    if (!preg_match('~^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}(/\d{1,2})?$~', $j, $m)) {
-                        $domains[] = $j;
+                    if ($this->validIpOrCidr($j)) {
+                        $ips[] = str_contains($j, '/') ? $j : $j . (str_contains($j, ':') ? '/128' : '/32');
                     } else {
-                        $ips[] = $j . (empty($m[1]) ? '/32' : '');
+                        $domains[] = $j;
                     }
                 }
                 unset($rules[$k]['domain_suffix']);

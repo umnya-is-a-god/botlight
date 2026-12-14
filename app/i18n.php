@@ -1,13 +1,18 @@
 <?php
 
 $i = [
+    'exit global' => ['en' => 'Default exit', 'ru' => 'Общий выход'],
+    'exit destinations' => ['en' => 'Domains and subnets', 'ru' => 'Домены и подсети'],
+    'exit priority' => ['en' => 'Blocks → destination → user → default. No automatic fallback.', 'ru' => 'Блокировки → домен или подсеть → пользователь → общий выход. Автоматического обхода нет.'],
+    'exit local' => ['en' => 'Import on the server with <code>make exit-add NAME=de</code>. Never send keys here.', 'ru' => 'Импорт на сервере через <code>make exit-add NAME=de</code>. Не отправляйте ключи в чат.'],
+    'exit enter' => ['en' => 'Enter domains, IPs or subnets separated by commas.', 'ru' => 'Введите домены, IP или подсети через запятую.'],
+    'exit invalid' => ['en' => 'Invalid or duplicate destination. No changes applied.', 'ru' => 'Некорректный адрес или повтор. Изменения не применены.'],
     'server load' => ['en' => 'Server load', 'ru' => 'Нагрузка сервера'],
     'changing port' => ['en' => 'Applying port settings…', 'ru' => 'Применяю настройки порта…'],
-    'oc stop' => ['en' => 'Stop OpenConnect', 'ru' => 'Остановить OpenConnect'],
-    'oc start' => ['en' => 'Start OpenConnect', 'ru' => 'Запустить OpenConnect'],
+    'port off' => ['en' => 'off', 'ru' => 'выключено'],
     'oc confirm' => ['en' => 'Stop OpenConnect? Sessions will end. Users and settings will be kept.', 'ru' => 'Остановить OpenConnect? Сеансы завершатся. Клиенты и настройки сохранятся.'],
     'exit user' => ['en' => 'Server exit', 'ru' => 'Выход с сервера'],
-    'exit default' => ['en' => 'inherit', 'ru' => 'общий режим'],
+    'exit default' => ['en' => 'Default', 'ru' => 'Общий'],
     'exit rules' => ['en' => 'by list', 'ru' => 'по списку'],
     'exit all' => ['en' => 'all traffic', 'ru' => 'весь трафик'],
     'exit direct' => ['en' => 'direct', 'ru' => 'напрямую'],

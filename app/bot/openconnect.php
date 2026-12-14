@@ -30,6 +30,8 @@ trait BotOpenconnect
      */
     public function ocservConf(string $t): string
     {
+        // No HTTP Basic challenge for requests without the VPN URL secret.
+        $t = preg_replace('~^[ \t]*camouflage_realm[ \t]*=.*(?:\n|$)~m', '', $t);
         if (preg_match('~^disconnect-script\s*=~m', $t)) {
             return $t;
         }
@@ -163,13 +165,13 @@ trait BotOpenconnect
         $data = [];
         if ($this->isMainAdmin()) {
             $data[] = [[
-                'text' => $this->i18n($disabled ? 'oc start' : 'oc stop'),
+                'text' => $this->i18n($disabled ? 'off' : 'on'),
                 'callback_data' => $disabled ? '/ocPower start' : '/ocPower stop',
             ]];
         }
         if ($disabled) {
             $data[] = [['text' => $this->i18n('back'), 'callback_data' => '/menu']];
-            return ['text' => $text[0] . ' · ' . $this->i18n('off'), 'data' => $data];
+            return ['text' => $text[0], 'data' => $data];
         }
         // the login link (with the camouflage secret) and the password: in
         // the Mini App (secrets), here only masked

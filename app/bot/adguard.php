@@ -404,97 +404,15 @@ trait BotAdguard
 
     public function adguardMenu()
     {
-        $conf   = $this->getPacConf();
-        $ip     = $this->ip;
+        // The Mini App verifies Telegram initData and issues the cookie nginx requires.
         $domain = $this->getDomain();
-        $hash   = $this->getHashBot();
-        $scheme = empty($ssl = $this->nginxGetTypeCert()) ? 'http' : 'https';
-        $admin  = $this->getAdminHash();
-        // the password: in the Mini App (secrets); the panel needs none there
-        $text   = "$scheme://$domain/adguard$admin\nLogin: admin\nPass: " . $this->mask($this->secret('adpswd')) . "\n\n";
-        $ad      = $this->getAdguard();
-        $allowed = $ad['dns']['allowed_clients'] ?? [];
-        if ($ssl) {
-            $text .= "DNS over HTTPS:\n<code>$ip</code>\n<code>$scheme://$domain/dns-query$hash" . (!empty($conf['adguardkey']) ? "/{$conf['adguardkey']}" : '') . "</code>\n\n";
-            $text .= "DNS over TLS:\n<code>tls://" . (!empty($conf['adguardkey'] )? "{$conf['adguardkey']}." : '') . "$domain</code>";
-            if ($allowed && empty($conf['adguardkey'])) {
-                // allowed clients on: DoH/DoT answer only known ClientIDs
-                $text .= "\n(allowed clients: set a ClientID to use DoH/DoT outside the VPN; Xray users have theirs in the subscription)";
-            }
-        }
-        $status = $this->i18n($this->adguardUp() ? 'on' : 'off');
-        $safesearch = $ad['filtering']['safe_search']['enabled'] ?? false;
-        $text .= "\n\nstatus: $status\t\tsafesearch: " . $this->i18n($safesearch ? 'on' : 'off');
-        $text .= "\nallowed clients: " . ($allowed ? count($allowed) : $this->i18n('off'));
-
-        $data = [
-            [
-                [
-                    'text'          => $this->i18n('web panel'),
-                    'web_app' => [
-                        "url" => "https://$domain/webapp$admin/"
-                    ],
-                ],
-            ],
-            [
-                [
-                    'text'          => $this->i18n('change password'),
-                    'callback_data' => "/adguardpsswd",
-                ],
-                $this->secretsButton('adguard'),
-                [
-                    'text'          => 'ClientID' . (!empty($conf['adguardkey']) ? ": {$conf['adguardkey']}" : ''),
-                    'callback_data' => "/setAdguardKey",
-                ],
-            ],
-        ];
-        $data[] = [
-            [
-                // the list follows the Xray users by itself
-                'text'          => $this->i18n('allowed clients') . ': ' . $this->i18n($allowed ? 'on' : 'off'),
-                'callback_data' => '/adgAllowed',
-            ],
-        ];
-        $data[] = [
-            [
-                'text'          => $this->i18n('check DNS'),
-                'callback_data' => "/checkdns",
-            ],
-            [
-                'text'          => $this->i18n('reset settings'),
-                'callback_data' => "/adguardreset",
-            ],
-        ];
-        $data[] = [
-            [
-                'text'          => $this->i18n('add upstream'),
-                'callback_data' => "/addupstream",
-            ],
-        ];
-        $upstreams = $ad['dns']['upstream_dns'] ?? [];
-        if (!empty($upstreams)) {
-            foreach ($upstreams as $k => $v) {
-                $data[] = [
-                    [
-                        'text'          => $v,
-                        'callback_data' => "/menu adguard",
-                    ],
-                    [
-                        'text'          => $this->i18n('delete'),
-                        'callback_data' => '/delupstream ' . $this->shortId((string) $v),
-                    ],
-                ];
-            }
-        }
-        $data[] = [
-            [
-                'text'          => $this->i18n('back'),
-                'callback_data' => "/menu",
-            ],
-        ];
+        $admin = $this->getAdminHash();
         return [
-            'text' => $text,
-            'data' => $data,
+            'text' => $this->i18n('Menu') . ' -> ' . $this->i18n('ad_title'),
+            'data' => [
+                [['text' => $this->i18n('web panel'), 'web_app' => ['url' => "https://$domain/webapp$admin/"]]],
+                [['text' => $this->i18n('back'), 'callback_data' => '/menu']],
+            ],
         ];
     }
 }

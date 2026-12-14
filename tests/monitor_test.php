@@ -11,6 +11,9 @@ class MonitorBot extends Bot
     public int $mockAdmin = 1;
     public array $settings = ['hashbot' => 'demo'];
     public function config(): array { return ['admin' => [$this->mockAdmin]]; }
+    public string $mockFile = '';
+    public function downloadInput(int $max): ?string { return $this->mockFile; }
+    public function setPacConf(array $conf) { $this->settings = $conf; }
     public function getPacConf() { return $this->settings; }
     public function getState(): array { return $this->state; }
     public function updateState(callable $fn): array { return $this->state = $fn($this->state); }
@@ -87,4 +90,11 @@ check('DoH uses pinned address and verifies original name', $doh['server'] === '
     && !isset($doh['domain_resolver']) && $doh['tls'] === ['enabled' => true, 'server_name' => 'vpn.example.org']);
 unset($c['dns']['servers'][0]);
 check('custom DNS left intact', $b->singRuleDns($c, 'vpn.example.org') === $c);
+$url = 'https://github.com/MetaCubeX/meta-rules-dat/raw/refs/heads/sing/geo/geoip/ru.srs';
+$b->input = ['chat' => 1, 'message_id' => 2];
+$b->mockFile = "\xEF\xBB\xBFdirect:86400:$url\r\nproxy:60:https://example.org/off.srs;0";
+$b->importListFile('', 'rulessetlist');
+$sing = $b->addRuleSet(bot_read_json(__DIR__ . '/../config/sing.json')['route']);
+check('SRS in seconds imported without enabled column', count($sing['rule_set']) === 1
+    && $sing['rule_set'][0]['url'] === $url && $sing['rule_set'][0]['update_interval'] === '86400s');
 done();

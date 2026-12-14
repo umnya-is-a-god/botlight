@@ -15,11 +15,11 @@ trait BotLists
             return $this->backXtlsList($type);
         }
         $list = [];
-        foreach (explode("\n", $f) as $v) {
+        foreach (explode("\n", preg_replace('/^\xEF\xBB\xBF/', '', $f)) as $v) {
             if (!empty($s = trim($v))) {
                 $t = explode(';', $s);
                 if ($type != 'rulessetlist' || preg_match('~^.+:.+:https?://.+~', $t[0])) {
-                    $list[$t[0]] = (bool) ($t[1] ?? false);
+                    $list[$t[0]] = (bool) ($t[1] ?? ($type === 'rulessetlist'));
                 }
             }
         }

@@ -47,6 +47,7 @@ jobs:
         run: |
           php tests/bot_features_test.php
           php tests/monitor_test.php
+          php tests/exits_test.php
           php tests/restore_test.php
           bash tests/image_versions_test.sh
       - name: Mini App sign-in

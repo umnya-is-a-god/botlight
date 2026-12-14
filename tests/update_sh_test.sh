@@ -56,8 +56,10 @@ sleep 2
 check 'no arbitrary service' not_called 'make port-apply S=xr'
 check 'no project restart for ports' not_called 'docker compose down'
 
+printf '{"chat_id":1,"message_id":42}' > "$tmp/update/curl"
 printf '4' > "$tmp/update/pipe"
 sleep 2
+check 'OC returns to original message' grep -qx '1:oc:42' "$tmp/update/menu"
 check 'OC stopped' called 'docker compose stop oc'
 check 'disabled state saved' test -d "$tmp/update/oc.disabled"
 echo 'case "$*" in *"ps --status running --services oc") echo oc ;; esac' >> "$tmp/bin/docker"

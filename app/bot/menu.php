@@ -150,11 +150,11 @@ trait BotMenu
             $portcol = [
                 '443',
                 $this->ocDisabled() ? '—' : '443',
-                $this->i18n(!empty($ports['ad']['enable']) ? 'on' : 'off') . (!empty($ports['ad']['enable']) ? ' ' . $ports['ad']['port'] : ' port is closed'),
+                $this->i18n(!empty($ports['ad']['enable']) ? 'on' : 'off') . (!empty($ports['ad']['enable']) ? ' ' . $ports['ad']['port'] : ' ' . $this->i18n('port off')),
             ];
             if ($dnstt) {
                 $status[]  = $this->i18n(!empty($st['dnstt']) ? 'on' : 'off') . ' ' . $this->i18n('dnstt');
-                $portcol[] = $this->i18n(!empty($ports['dnstt']['enable']) ? 'on' : 'off') . (!empty($ports['dnstt']['enable']) ? ' ' . $ports['dnstt']['port'] : ' port is closed');
+                $portcol[] = $this->i18n(!empty($ports['dnstt']['enable']) ? 'on' : 'off') . (!empty($ports['dnstt']['enable']) ? ' ' . $ports['dnstt']['port'] : ' ' . $this->i18n('port off'));
             }
             $status[] = $this->i18n(!empty($st['nginx']) ? 'on' : 'off') . ' nginx';
             $portcol[] = '443';

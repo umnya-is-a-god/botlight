@@ -100,6 +100,11 @@ for t in sing clash; do
             && echo "migrate_data: config/$t.json -> $D/templates/$t.origin.json"
     fi
 done
+# Existing installs must also return 404 on first startup, before PHP runs.
+oc="$D/ocserv/ocserv.conf"
+if grep -q '^[[:space:]]*camouflage_realm[[:space:]]*=' "$oc" 2>/dev/null; then
+    sed -i '/^[[:space:]]*camouflage_realm[[:space:]]*=/d' "$oc" || exit 1
+fi
 # the bot token: root only
 [ -f "$D/config.php" ] && chmod 600 "$D/config.php"
 

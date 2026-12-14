@@ -4,6 +4,9 @@
 require_once __DIR__ . '/bot/telegram.php';
 require_once __DIR__ . '/bot/remote.php';
 require_once __DIR__ . '/bot/settings.php';
+require_once __DIR__ . '/bot/exits.php';
+require_once __DIR__ . '/bot/exit_menu.php';
+require_once __DIR__ . '/bot/exit_import.php';
 require_once __DIR__ . '/bot/xray.php';
 require_once __DIR__ . '/bot/subscriptions.php';
 require_once __DIR__ . '/bot/lists.php';
@@ -24,6 +27,9 @@ class Bot
     use BotTelegram,
         BotRemote,
         BotSettings,
+        BotExits,
+        BotExitMenu,
+        BotExitImport,
         BotXray,
         BotSubscription,
         BotLists,
@@ -46,7 +52,7 @@ class Bot
     // Xray's config test: its messages (on stdout) only when it fails
     // tested as a copy named *.json: Xray 26.10.29+ refuses other file
     // extensions, even with -format json
-    const XRAY_TEST = 'f=/tmp/xray-test-$$.json; cp %s "$f" || exit 1; o=$(xray run -test -config "$f" 2>&1); r=$?; rm -f "$f"; [ $r -eq 0 ] || printf "%%s" "$o" | tail -n 20 >&2; [ $r -eq 0 ]';
+    const XRAY_TEST = 'umask 077; f=/tmp/xray-test-$$.json; cp %s "$f" || exit 1; o=$(xray run -test -config "$f" 2>&1); r=$?; rm -f "$f"; [ $r -eq 0 ] || printf "%%s" "$o" | tail -n 20 >&2; [ $r -eq 0 ]';
 
     public $input;
     public $adguard;
@@ -97,7 +103,7 @@ class Bot
     public $time_status;
 
     /**
-     * Backups hold every key and password of the server and go to Telegram,
+     * Backups hold sensitive data (excluding external exits) and go to Telegram,
      * so they are encrypted. The server keeps no backup password, only a
      * public key: the password gives, through Argon2id, the seed of an
      * X25519 key pair; a backup is a sealed box for its public key and
@@ -551,11 +557,14 @@ class Bot
             case preg_match('~^/xtlsblock(?: (\d+))?$~', $this->input['callback'], $m):
                 $this->xtlsblock(($m[1] ?? null) ?: 0);
                 break;
-            case preg_match('~^/warpMode (rules|all|direct)$~', $this->input['callback'], $m):
-                $this->changeWarpMode($m[1]);
+            case preg_match('~^/exRules(?: (\d+))?$~D', $this->input['callback'], $m):
+                $this->exitRulesMenu((int) ($m[1] ?? 0));
                 break;
-            case preg_match('~^/warpExit ([\w-]{1,40}) (0|1)$~', $this->input['callback'], $m):
-                $this->withXr($m[1], fn($i) => $this->changeWarpExit($i, (bool) $m[2]));
+            case preg_match('~^/ex (global|add|u[\w-]{1,40}|r[0-9a-f]{10})(?: ([a-z0-9_-]{1,17}))?$~D', $this->input['callback'], $m):
+                $this->exitMenu($m[1], $m[2] ?? '');
+                break;
+            case preg_match('~^/(warpMode|warpExit) ~', $this->input['callback']):
+                $this->routes(); // stale buttons from before the selector
                 break;
             case preg_match('~^/routes(?: (\d+))?$~', $this->input['callback'], $m):
                 $this->routes();

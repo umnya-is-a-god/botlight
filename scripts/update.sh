@@ -82,7 +82,10 @@ request_backup() {
 back_to_menu() {
     local menu=config
     [ "$cmd" = 1 ] && menu=update
-    if [[ "$cmd" = 4 || "$cmd" = 5 ]]; then menu=oc; fi
+    if [[ "$cmd" = 4 || "$cmd" = 5 ]]; then
+        menu=oc
+        if [[ "$_msg_id" =~ ^[1-9][0-9]*$ ]]; then menu="oc:$_msg_id"; fi
+    fi
     case "$cmd" in ad:0|ad:1|dnstt:0|dnstt:1) menu=ports ;; esac
     : > "$pwd/update/key"
     : > "$pwd/update/curl"
@@ -307,7 +310,9 @@ do
             else
                 docker compose stop oc
             fi
-            tg sendMessage "{\"chat_id\":$_chat_id,\"text\":$(json_str "$report")}"
+            if [[ "$report" == "OpenConnect: operation failed" ]]; then
+                tg sendMessage "{\"chat_id\":$_chat_id,\"text\":$(json_str "$report")}"
+            fi
             back_to_menu
             continue
         fi

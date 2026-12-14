@@ -62,9 +62,9 @@ foreach (['rules', 'direct', 'all'] as $mode) {
     $b->xrayUpdateRules();
     $rules = $b->xr['routing']['rules'];
     check("priority $mode", array_column(array_slice($rules, 0, 4), 'outboundTag') === ['api','block','block','warp']
-        && $rules[3]['user'] === ['first']);
+        && $rules[$mode === 'rules' ? 4 : 3]['user'] === ['first']);
     check("default $mode", match ($mode) {
-        'rules' => $rules[4]['domain'] === ['example.net'],
+        'rules' => $rules[3]['domain'] === ['example.net'],
         'all' => $rules[4]['network'] === 'tcp,udp',
         'direct' => count($rules) === 4,
     });
