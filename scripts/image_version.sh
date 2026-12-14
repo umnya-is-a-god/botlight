@@ -5,7 +5,14 @@ set -euo pipefail
 case "$1" in
     ng) probe='nginx -v' ;;
     php) probe='php -v && sing-box version && dnslookup --version' ;;
-    ad) probe='/opt/adguardhome/AdGuardHome --version' ;;
+    # The official image already declares its release. The binary requires
+    # file capabilities and cannot run with all capabilities dropped.
+    ad)
+        version=$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.version"}}' "$2")
+        [[ "$version" =~ ^v?[0-9]+(\.[0-9]+){2,}$ ]] || exit 1
+        echo "$version"
+        exit 0
+        ;;
     xr) probe='xray version' ;;
     oc) probe='ocserv --version' ;;
     wg|dnstt) probe='cat /etc/botlight-version' ;;
