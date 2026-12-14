@@ -253,6 +253,26 @@ $i = [
         'en' => 'manage updates',
         'ru' => 'обновления',
     ],
+    'images available' => [
+        'en' => 'New versions on GitHub',
+        'ru' => 'Новые версии на GitHub',
+    ],
+    'images unchanged' => [
+        'en' => 'No version changes detected on the last check.',
+        'ru' => 'Последняя проверка не выявила новых версий программ.',
+    ],
+    'images schedule' => [
+        'en' => 'GitHub checks each image on Mondays at 02:23 UTC. It rebuilds images when a program, base image, Alpine package or build recipe changes. Manual builds and pushes to build files also trigger a full build.',
+        'ru' => 'GitHub проверяет образы по понедельникам в 05:23 МСК. Образ пересобирается при изменении программы, базового образа, пакетов Alpine или параметров сборки. Ручной запуск и изменения файлов сборки запускают полную сборку.',
+    ],
+    'images daily' => [
+        'en' => 'The server checks published versions every 24 hours. Only program version changes trigger a notification. Use this button to install all updates, including security fixes.',
+        'ru' => 'Сервер сверяет версии каждые 24 часа. Бот уведомляет только о смене версии программы. Кнопка ниже устанавливает все обновления, включая исправления безопасности.',
+    ],
+    'images install' => [
+        'en' => 'The VPN stays online during download. If the registry is unavailable, the server tries a local build. Changed images trigger a backup request and a brief restart. Settings and data are kept. Failed health checks after 5 minutes trigger rollback.',
+        'ru' => 'Во время загрузки VPN работает. Если реестр недоступен, сервер пробует собрать образ локально. При изменениях бот запрашивает резервную копию и перезапускает контейнеры с сохранением данных. Если за 5 минут проверка не пройдёт, сервер вернёт прежние образы.',
+    ],
     'update images'  => [
         'en' => 'update images',
         'ru' => 'обновить образы',

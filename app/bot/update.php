@@ -273,12 +273,10 @@ trait BotUpdate
             $this->input['chat'],
             $this->input['message_id'],
             $this->i18n('Menu') . ' -> ' . $this->i18n('config') . ' -> ' . $this->i18n('update images') . "\n\n"
-            . ($new ? 'New on GitHub: ' . implode(', ', $new) . "\n\n" : "No version changes detected on the last daily check.\n\n")
-            . "The images are built and checked on GitHub every week (fresh Alpine, AdGuard Home, Xray). "
-            . "The new ones are downloaded while the VPN keeps working, then the containers restart (about a minute). "
-            . "If they are not all running and healthy within 5 minutes, the previous images come back by themselves. "
-            . "If GitHub cannot be reached, the images are built here instead: several minutes, the VPN is off meanwhile. "
-            . "Settings and data are kept; if there are new images, a backup is sent before the restart.",
+            . ($new ? $this->i18n('images available') . ' ' . implode(', ', $new) : $this->i18n('images unchanged')) . "\n\n"
+            . $this->i18n('images schedule') . "\n\n"
+            . $this->i18n('images daily') . "\n\n"
+            . $this->i18n('images install'),
             [
                 [['text' => $this->i18n('update images'), 'callback_data' => '/rebuildYes']],
                 [['text' => $this->i18n('back'), 'callback_data' => '/menu config']],

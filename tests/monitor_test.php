@@ -205,4 +205,12 @@ check('reset all pages', isset($buttons()['/pacMenu 2']) && !isset($buttons()['/
 $b->filterPac('nothing');
 $b->addInclude('new.example', 'includelist');
 check('adding domain clears filter', !isset($_SESSION['pacSearch']));
+$b->input['callback'] = '/rebuild';
+foreach (['ru' => ['05:23 МСК', '24 часа', 'пакетов Alpine'], 'en' => ['02:23 UTC', '24 hours', 'Alpine package']] as $lang => $terms) {
+    $b->language = $lang;
+    $b->action();
+    $text = end($b->calls)[1]['text'];
+    check("image schedule and update policy in $lang", array_filter($terms, fn($term) => !str_contains($text, $term)) === []
+        && isset($buttons()['/rebuildYes']));
+}
 done();
