@@ -166,7 +166,7 @@ $c['route'] = $b->createRuleSet($c['route'], 'demo', 'vpn.example.org');
 $c = $b->singHttpClients($c);
 $profile = $b->singRuleDns($c, 'vpn.example.org');
 check('local bootstrap only', array_column($profile['route']['rule_set'], 'http_client')
-    === ['direct', 'direct', 'bot-rules', 'bot-rules', 'bot-rules']);
+    === ['direct', 'direct', 'bot-rules', 'bot-rules']);
 $doh = $profile['dns']['servers'][1];
 check('DoH uses pinned address and verifies original name', $doh['server'] === '192.0.2.1'
     && !isset($doh['domain_resolver']) && $doh['tls'] === ['enabled' => true, 'server_name' => 'vpn.example.org']);
@@ -207,7 +207,7 @@ $b->filterPac('ПРИМЕР');
 check('unicode search', $buttons()['/pacSearch'] === '🔍 ПРИМЕР (1)');
 $b->filterPac('nothing');
 check('empty result can be reset', $buttons()['/pacSearch'] === '🔍 nothing (0)' && isset($buttons()['/pacClear']));
-foreach (['warplist', 'blocklist', 'rulessetlist'] as $type) {
+foreach (['blocklist', 'rulessetlist'] as $type) {
     check("no search outside PAC: $type", !str_contains(json_encode($b->listPac($type, 0, 'test')), 'pacSearch'));
 }
 $b->input['callback'] = '/pacClear';

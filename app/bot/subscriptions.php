@@ -158,7 +158,6 @@ trait BotSubscription
             <code>~outbound~</code>
             <code>~pac~</code>
             <code>~block~</code>
-            <code>~warp~</code>
             <code>~dns~</code>
             <code>~dnspath~</code>
             <code>~uid~</code>
@@ -517,10 +516,18 @@ trait BotSubscription
                 }
                 break;
         }
-        $c = json_decode($this->replaceTags(json_encode($c), [
-            '"~pac~"'        => json_encode(array_keys(array_filter($pac['includelist'] ?? []) + ($xr['exitRules'] ?? []))),
+        $templateJson = json_encode($c);
+        $routes = $this->activeExitRules($xr);
+        $warp = array_filter($routes, fn($tag) => $tag === 'warp');
+        $destinations = array_filter($pac['includelist'] ?? []) + $routes;
+        // Older custom templates have a separate provider for WARP.
+        if (str_contains($templateJson, '"~warp~"')) {
+            $destinations = array_diff_key($destinations, $warp);
+        }
+        $c = json_decode($this->replaceTags($templateJson, [
+            '"~pac~"'        => json_encode(array_keys($destinations)),
             '"~block~"'      => json_encode(array_keys(array_filter(($pac['blocklist'] ?? null) ?: []))),
-            '"~warp~"'       => json_encode(array_keys(array_filter(($pac['warplist'] ?? null) ?: []))),
+            '"~warp~"'       => json_encode(array_keys($warp)),
             '~dns~'          => "https://$domain/dns-query$hash/$uid",
             '~dnspath~'      => "/dns-query$hash/$uid",
             '~uid~'          => $uid,
@@ -562,6 +569,16 @@ trait BotSubscription
                     }
                 }
                 break;
+        }
+        // Installed profiles can still refresh the old provider URL. A
+        // matching provider in a custom template already responded above.
+        if (($_GET['r'] ?? '') === 'warp') {
+            if ($type === 'sing') {
+                $this->createSrs('warp', [['domain_suffix' => array_keys($warp)]]);
+            } else {
+                $this->createClashRules('warp', array_keys($warp));
+            }
+            return;
         }
         if (($_GET['t'] ?? null) == 'cl') {
             header('Content-type: text/yaml');
@@ -703,6 +720,25 @@ trait BotSubscription
         return $c;
     }
 
+    public function createClashRules(string $name, array $list): void
+    {
+        header("Content-Disposition: attachment; filename=$name.yaml");
+        header('Content-Type: text/yaml');
+        $processes = in_array($name, ['process', 'package'], true);
+        $payload = array_map(function ($item) use ($processes) {
+            if ($processes) {
+                return "PROCESS-NAME,$item";
+            }
+            if (!$this->validIpOrCidr($item)) {
+                return "DOMAIN-SUFFIX,$item";
+            }
+            $ipv6 = str_contains($item, ':');
+            $cidr = str_contains($item, '/') ? $item : $item . ($ipv6 ? '/128' : '/32');
+            return ($ipv6 ? 'IP-CIDR6,' : 'IP-CIDR,') . $cidr;
+        }, $list);
+        echo yaml_emit(['payload' => $payload]);
+    }
+
     public function clashRules($c, $uid, $domain)
     {
         $tmp    = [];
@@ -712,27 +748,7 @@ trait BotSubscription
             if (array_key_exists('list', $v)) {
                 if (($v['type'] ?? null) == 'RULE-SET') {
                     if (!empty($_GET['r']) && ($v['name'] ?? null) == $_GET['r']) {
-                        header("Content-Disposition: attachment; filename={$v['name']}.yaml");
-                        header('Content-Type: text/yaml');
-                        switch ($v['name']) {
-                            case 'process':
-                            case 'package':
-                                echo yaml_emit(['payload' => array_map(fn($e) => "PROCESS-NAME,$e", $v['list'])]);
-                                break;
-
-                            default:
-                                echo yaml_emit(['payload' => array_map(function($e) {
-                                    if ($this->validIpOrCidr($e)) {
-                                        $ipv6 = str_contains($e, ':');
-                                        $cidr = str_contains($e, '/') ? $e : $e . ($ipv6 ? '/128' : '/32');
-                                        return ($ipv6 ? 'IP-CIDR6,' : 'IP-CIDR,') . $cidr;
-                                    } else {
-                                        return "DOMAIN-SUFFIX,$e";
-                                    }
-                                }, $v['list'])]);
-                                break;
-
-                        }
+                        $this->createClashRules($v['name'], $v['list']);
                         exit;
                     }
                     $c['rule-providers'][$v['name']] = [

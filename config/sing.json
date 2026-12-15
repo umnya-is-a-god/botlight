@@ -121,21 +121,6 @@
                     }
                 ],
                 "outbound": "~outbound~"
-            },
-            {
-                "addruleset": true,
-                "createruleset": [
-                    {
-                        "name": "warp",
-                        "interval": "30s",
-                        "rules": [
-                            {
-                                "domain_suffix": "~warp~"
-                            }
-                        ]
-                    }
-                ],
-                "outbound": "~outbound~"
             }
         ],
         "final": "direct"

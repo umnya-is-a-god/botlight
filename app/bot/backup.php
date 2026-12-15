@@ -384,19 +384,23 @@ trait BotBackup
             $this->startAd();
         }
         // xray
-        if (!empty($json['xray'])) {
+        if (!empty($json['xray']) || isset($json['pac']['warplist']) || isset($json['pac']['warp_mode'])) {
             $out[] = 'update xray';
             $this->update($this->input['chat'], $this->input['message_id'], implode("\n", $out));
             // Never install exit credentials from a backup. Unresolved aliases are blocked.
-            $json['xray']['outbounds'] = array_values($this->exitNodes($this->getXray()));
-            if (!$this->restartXray($json['xray'])) {
+            $localXray = $this->getXray();
+            $restored = !empty($json['xray']) ? $json['xray'] : $localXray;
+            $restored['outbounds'] = array_values($this->exitNodes($localXray));
+            if (!$this->xrayUpdateRules($restored)) {
                 if ($local) {
                     throw new RuntimeException('xray config rejected');
                 }
                 return;
             }
-            $this->adguardXrayClients();
-            $this->setUpstreamDomain(($json['pac']['transport'] ?? null) != 'Reality' ? 't' : (($json['pac']['reality']['domain'] ?? null) ?: $json['xray']['inbounds'][0]['streamSettings']['realitySettings']['serverNames'][0]));
+            if (!empty($json['xray'])) {
+                $this->adguardXrayClients();
+                $this->setUpstreamDomain(($json['pac']['transport'] ?? null) != 'Reality' ? 't' : (($json['pac']['reality']['domain'] ?? null) ?: $json['xray']['inbounds'][0]['streamSettings']['realitySettings']['serverNames'][0]));
+            }
         }
         // xraystats
         if (!empty($json['xraystats'])) {

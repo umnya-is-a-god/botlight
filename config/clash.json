@@ -131,14 +131,6 @@
         },
         {
             "type": "RULE-SET",
-            "list": "~warp~",
-            "action": "PROXY",
-            "interval": 60,
-            "behavior": "classical",
-            "name": "warp"
-        },
-        {
-            "type": "RULE-SET",
             "list": "~pac~",
             "action": "PROXY",
             "interval": 60,

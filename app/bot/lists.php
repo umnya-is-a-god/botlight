@@ -1,6 +1,6 @@
 <?php
 
-// Routing lists (PAC menu): direct, block, WARP, rule sets: methods of class Bot (app/bot.php)
+// Routing lists (PAC menu): direct, block, rule sets: methods of class Bot (app/bot.php)
 trait BotLists
 {
     public function importList($type)
@@ -10,6 +10,9 @@ trait BotLists
 
     public function importListFile($message, $type)
     {
+        if ($type === 'warplist') {
+            return $this->routes(); // reply to a prompt from an older menu
+        }
         $f = $this->downloadInput(5 * 1048576);
         if ($f === null) {
             return $this->backXtlsList($type);
@@ -48,6 +51,9 @@ trait BotLists
 
     public function addInclude(string $domains, $type)
     {
+        if ($type === 'warplist') {
+            return $this->routes(); // reply to a prompt from an older menu
+        }
         $page = 0;
         if ($type == 'rulessetlist' && !preg_match('~^.+:.+:https?://.+~', $domains)) {
             $this->send($this->input['from'], 'wrong pattern, enter [direct|block|proxy|custom outbound]:time:URL');
@@ -99,10 +105,6 @@ trait BotLists
             case 'blocklist':
                 $this->xrayUpdateRules();
                 $this->xtlsblock($page);
-                break;
-            case 'warplist':
-                $this->xrayUpdateRules();
-                $this->xtlswarp($page);
                 break;
             case 'rulessetlist':
                 $this->xtlsrulesset($page);
@@ -160,9 +162,6 @@ trait BotLists
             case 'blocklist':
                 $this->xtlsblock();
                 break;
-            case 'warplist':
-                $this->xtlswarp();
-                break;
             case 'rulessetlist':
                 $this->xtlsrulesset();
                 break;
@@ -175,14 +174,11 @@ trait BotLists
             case 'includelist':
                 $dir = 'PAC';
                 break;
-            case 'warplist':
-                $dir = 'WARP';
-                break;
             case 'blocklist':
                 $dir = 'BLOCK';
                 break;
             case 'rulessetlist':
-                $dir = 'rulesset';
+                $dir = 'Ruleset';
                 break;
             default:
                 $dir = $type;
@@ -202,14 +198,6 @@ trait BotLists
                     [
                         'text'          => $this->i18n('back'),
                         'callback_data' => "/pacMenu 0",
-                    ],
-                ];
-                break;
-            case 'warplist':
-                $data[] = [
-                    [
-                        'text'          => $this->i18n('back'),
-                        'callback_data' => "/xtlswarp",
                     ],
                 ];
                 break;
@@ -277,35 +265,9 @@ trait BotLists
         );
     }
 
-    public function xtlswarp($page = 0)
-    {
-        $text[] = $this->i18n('Menu') . ' -> ' . $this->i18n('xray') . ' -> ' . $this->i18n('routes') . ' -> ' . $this->i18n('warp list');
-
-        [$data] = $this->listPac('warplist', $page, 'xtlswarp');
-        $xr = $this->getXray();
-        $mode = $this->defaultExit($xr, $this->getPacConf());
-        array_unshift($data, [[
-            'text' => $this->i18n('exit global') . ' · ' . $this->exitLabel($mode, $this->exitNodes($xr)),
-            'callback_data' => '/ex global',
-        ]]);
-        $data[] = [
-            [
-                'text'          => $this->i18n('back'),
-                'callback_data' => "/routes",
-            ],
-        ];
-        $this->update(
-            $this->input['chat'],
-            $this->input['message_id'],
-            implode("\n", $text ?: ['...']),
-            $data ?: false,
-        );
-    }
-
-
     public function xtlsrulesset($page = 0)
     {
-        $text[] = $this->i18n('Menu') . ' -> ' . $this->i18n('xray') . ' -> ' . $this->i18n('routes') . ' -> ' . $this->i18n('rulesset list');
+        $text[] = $this->i18n('Menu') . ' -> ' . $this->i18n('xray') . ' -> ' . $this->i18n('routes') . ' -> ' . $this->i18n('rulesset');
 
         [$data, $tmp] = $this->listPac('rulessetlist', $page, 'xtlsrulesset', 1);
         $text = array_merge($text, $tmp ?: []);

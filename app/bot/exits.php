@@ -28,11 +28,35 @@ trait BotExits
         return $xr;
     }
 
-    public function defaultExit(array $xr, array $pac): string
+    // Before the unified menu, "rules" meant WARP for the old list and
+    // direct for everything else. An explicit assignment always wins.
+    private function migrateExitRules(array $xr, array $pac): array
     {
-        return $xr['exitDefault'] ?? match ($pac['warp_mode'] ?? 'rules') {
+        $mode = $xr['exitDefault'] ?? match ($pac['warp_mode'] ?? 'rules') {
             'rules' => 'rules', 'all' => 'warp', 'direct' => 'direct', default => 'block',
         };
+        $xr['exitDefault'] = $mode === 'rules' ? 'direct' : $mode;
+        $import = [];
+        foreach ($pac['warplist'] ?? [] as $raw => $enabled) {
+            $dest = $this->exitDestination((string) $raw);
+            if ($dest === '' || isset($xr['exitRules'][$dest])) {
+                continue;
+            }
+            // Multiple spellings of a network can represent one destination.
+            $import[$dest] = !empty($import[$dest]) || ($mode === 'rules' && $enabled);
+        }
+        foreach ($import as $dest => $enabled) {
+            $xr['exitRules'][$dest] = 'warp';
+            if (!$enabled) {
+                $xr['exitRulesOff'][$dest] = true;
+            }
+        }
+        return $xr;
+    }
+
+    private function activeExitRules(array $xr): array
+    {
+        return array_diff_key($xr['exitRules'] ?? [], $xr['exitRulesOff'] ?? []);
     }
 
     public function userExit(array $client): string
@@ -68,8 +92,9 @@ trait BotExits
     // at freedom when its profile is absent (e.g. after a remote restore).
     private function serverRouting(array $xr, array $pac, array $private): array
     {
+        $xr = $this->migrateExitRules($xr, $pac);
         $nodes = $this->exitNodes($xr);
-        $default = $this->defaultExit($xr, $pac);
+        $default = $xr['exitDefault'];
         $target = static fn($tag) => isset($nodes[$tag]) || in_array($tag, ['direct', 'warp'], true) ? $tag : 'block';
         $xr['outbounds'] = [
             ['protocol' => 'freedom', 'tag' => 'direct'],
@@ -92,7 +117,7 @@ trait BotExits
         }
 
         $domains = $networks = [];
-        foreach ($xr['exitRules'] ?? [] as $value => $tag) {
+        foreach ($this->activeExitRules($xr) as $value => $tag) {
             if ($this->validIpOrCidr($value)) {
                 $networks[$value] = $tag;
             } elseif ($this->validHost($value)) {
@@ -111,13 +136,6 @@ trait BotExits
         foreach ($networks as $net => $tag) {
             $rules[] = ['type' => 'field', 'ip' => [$net], 'outboundTag' => $target($tag)];
         }
-        $warp = $default === 'rules' ? array_map('strval', array_keys(array_filter($pac['warplist'] ?? []))) : [];
-        $warpIps = array_values(array_filter($warp, [$this, 'validIpOrCidr']));
-        foreach (['domain' => array_values(array_diff($warp, $warpIps)), 'ip' => $warpIps] as $field => $list) {
-            if ($list) {
-                $rules[] = ['type' => 'field', 'outboundTag' => 'warp', $field => $list];
-            }
-        }
         $users = [];
         foreach ($xr['inbounds'][0]['settings']['clients'] as $client) {
             $tag = $this->userExit($client);
@@ -132,11 +150,11 @@ trait BotExits
         foreach ($users as $tag => $names) {
             $rules[] = ['type' => 'field', 'ruleTag' => "user-$tag", 'user' => $names, 'outboundTag' => $tag];
         }
-        if ($default !== 'rules' && $default !== 'direct') {
+        if ($default !== 'direct') {
             $rules[] = ['type' => 'field', 'network' => 'tcp,udp', 'outboundTag' => $target($default)];
         }
         // With a catch-all, IPIfNonMatch would never try subnet matches for a hostname.
-        $xr['routing']['domainStrategy'] = ($networks || $ips || $warpIps) ? 'IPOnDemand' : 'IPIfNonMatch';
+        $xr['routing']['domainStrategy'] = ($networks || $ips) ? 'IPOnDemand' : 'IPIfNonMatch';
         $xr['routing']['rules'] = $rules;
         return $xr;
     }

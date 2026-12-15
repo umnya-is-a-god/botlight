@@ -57,14 +57,17 @@ foreach (['_2', ' 2'] as $suffix) {
 check('ML-KEM in Reality URL', str_contains($b->linkXray(0), 'support-x25519mlkem768=true'));
 $b->pacData['warplist'] = ['example.net' => true];
 $b->pacData['blocklist'] = ['example.org' => true];
+$beforeMigration = $b->xr;
 foreach (['rules', 'direct', 'all'] as $mode) {
     $b->pacData['warp_mode'] = $mode;
-    $b->xrayUpdateRules();
+    $b->xr = $b->xrayNormalize($beforeMigration);
+    check("inactive entries kept $mode", $b->xr['exitRules']['example.net'] === 'warp'
+        && isset($b->xr['exitRulesOff']['example.net']) === ($mode !== 'rules'));
     $rules = $b->xr['routing']['rules'];
     check("priority $mode", array_column(array_slice($rules, 0, 4), 'outboundTag') === ['api','block','block','warp']
         && $rules[$mode === 'rules' ? 4 : 3]['user'] === ['first']);
     check("default $mode", match ($mode) {
-        'rules' => $rules[3]['domain'] === ['example.net'],
+        'rules' => $rules[3]['domain'] === ['domain:example.net'],
         'all' => $rules[4]['network'] === 'tcp,udp',
         'direct' => count($rules) === 4,
     });

@@ -41,8 +41,8 @@ $i = [
     'pac reset' => ['en' => 'Reset', 'ru' => 'Сбросить'],
     'exit user' => ['en' => 'Server exit', 'ru' => 'Выход с сервера'],
     'exit default' => ['en' => 'Default', 'ru' => 'Общий'],
-    'exit rules' => ['en' => 'by list', 'ru' => 'по списку'],
-    'exit all' => ['en' => 'all traffic', 'ru' => 'весь трафик'],
+    'exit enable' => ['en' => 'Enable rule', 'ru' => 'Включить правило'],
+    'exit disable' => ['en' => 'Disable rule', 'ru' => 'Выключить правило'],
     'exit direct' => ['en' => 'direct', 'ru' => 'напрямую'],
     'reset failed' => ['en' => 'Xray reset not confirmed. Saved totals kept.', 'ru' => 'Xray не подтвердил сброс. Сохранённые итоги оставлены.'],
     'cdn'                  => [
@@ -382,7 +382,7 @@ $i = [
         'ru' => 'игнорировать',
     ],
     'routes block'  => [
-        'en' => 'block',
+        'en' => 'Block',
         'ru' => 'блокировка',
     ],
     'analyze'  => [
@@ -591,14 +591,6 @@ DNS-over-HTTPS с IP:
         'en' => 'block list',
         'ru' => 'блокировка',
     ],
-    'warp list'  => [
-        'en' => 'WARP',
-        'ru' => 'WARP',
-    ],
-    'rulesset list'  => [
-        'en' => 'rulesset list',
-        'ru' => 'наборы правил',
-    ],
     'IP & Logs'  => [
         'en' => 'IP & Logs',
         'ru' => 'IP и логи',
@@ -640,7 +632,7 @@ DNS-over-HTTPS с IP:
         'ru' => 'по умолчанию',
     ],
     'rulesset'  => [
-        'en' => 'rulesset',
+        'en' => 'Ruleset',
         'ru' => 'наборы правил',
     ],
     'qr singbox'  => [

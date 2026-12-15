@@ -10,7 +10,8 @@ trait BotXray
         // Xray's access log lists every site each user opens: kept only while
         // the IP limit needs it (it is read to count IPs per user). Error log
         // at warning: "info" also prints every destination.
-        $c['log']['access']   = empty($this->getPacConf()['ip_limit']) ? 'none' : '/logs/xray';
+        $pac = $this->getPacConf();
+        $c['log']['access']   = empty($pac['ip_limit']) ? 'none' : '/logs/xray';
         $c['log']['loglevel'] = 'warning';
         foreach ($c['inbounds'] as $v) {
             if (($v['tag'] ?? null) == 'api') {
@@ -44,7 +45,7 @@ trait BotXray
                 '172.16.0.0/12', '192.168.0.0/16', '::1/128', 'fc00::/7', 'fe80::/10',
             ],
         ];
-        $c = $this->serverRouting($c, $this->getPacConf(), $private);
+        $c = $this->serverRouting($c, $pac, $private);
         $c['stats'] = new stdClass();
         // HandlerService: users are added and removed without a restart
         $c['api'] = [
@@ -423,9 +424,30 @@ trait BotXray
         $this->prompt($this->i18n('enter seconds and count ip'), $this->i18n('enter seconds:count_ip'), 'switchIpLimit');
     }
 
-    public function xrayUpdateRules()
+    public function xrayUpdateRules(?array $xr = null): bool
     {
-        return $this->restartXray($this->getXray());
+        $pac = $this->getPacConf();
+        if (!$this->restartXray($xr ?? $this->getXray())) {
+            return false;
+        }
+        // Only retire the source after Xray accepted and started the new
+        // config. Keep unrecognised entries from old CSV files recoverable.
+        if (isset($pac['warplist']) || isset($pac['warp_mode'])) {
+            bot_lock($this->pac, function () use ($pac) {
+                $current = $this->getPacConf();
+                $old = $current['warplist'] ?? [];
+                if ($old !== ($pac['warplist'] ?? []) || ($current['warp_mode'] ?? null) !== ($pac['warp_mode'] ?? null)) {
+                    return;
+                }
+                $unknown = array_filter($old, fn($key) => $this->exitDestination((string) $key) === '', ARRAY_FILTER_USE_KEY);
+                unset($current['warplist'], $current['warp_mode']);
+                if ($unknown) {
+                    $current['unparsedWarpRules'] = $unknown + ($current['unparsedWarpRules'] ?? []);
+                }
+                $this->setPacConf($current);
+            });
+        }
+        return true;
     }
 
     // the monthly reset of Xray and OpenConnect traffic (Settings menu)
@@ -966,16 +988,16 @@ trait BotXray
         $pac = $this->getPacConf();
         $data = [
             [[
+                'text' => $this->i18n('exit global') . ' · ' . $this->defaultExitLabel($xr),
+                'callback_data' => '/ex global',
+            ]],
+            [[
                 'text' => $this->i18n('exit destinations') . ' · ' . count($xr['exitRules'] ?? []),
                 'callback_data' => '/exRules',
             ]],
             [[
                 'text'          => $this->i18n('routes block') . ' · ' . count($pac['blocklist'] ?? []),
                 'callback_data' => "/xtlsblock",
-            ]],
-            [[
-                'text'          => $this->i18n('warp list') . ' · ' . count($pac['warplist'] ?? []),
-                'callback_data' => "/xtlswarp",
             ]],
             [[
                 'text'          => $this->i18n('rulesset') . ' · ' . count($pac['rulessetlist'] ?? []),
@@ -1249,9 +1271,14 @@ trait BotXray
         foreach ($c['inbounds'] ?? [] as $k => $v) {
             unset($c['inbounds'][$k]['streamSettings']['realitySettings']['privateKey']);
         }
-        // Web workers need only destinations and inbound client data.
-        unset($c['outbounds'], $c['routing'], $c['exitDefault']);
-        $c['exitRules'] = array_fill_keys(array_keys($c['exitRules'] ?? []), true);
+        // prepare() and rollback can publish the old config before the
+        // service has applied the migration. Keep existing clients routed.
+        if (($c['exitDefault'] ?? 'rules') === 'rules') {
+            $c = $this->migrateExitRules($c, $this->getPacConf());
+        }
+        // Expose active destinations, with a marker for legacy WARP templates.
+        $c['exitRules'] = array_map(fn($tag) => $tag === 'warp' ? 'warp' : true, $this->activeExitRules($c));
+        unset($c['outbounds'], $c['routing'], $c['exitDefault'], $c['exitRulesOff']);
         foreach ($c['inbounds'][0]['settings']['clients'] ?? [] as $k => $client) {
             unset($c['inbounds'][0]['settings']['clients'][$k]['serverExit']);
         }

@@ -4,12 +4,8 @@ trait BotExitMenu
 {
     private function defaultExitLabel(array $xr): string
     {
-        $mode = $this->defaultExit($xr, $this->getPacConf());
-        return match ($mode) {
-            'direct' => $this->getDomain(),
-            'rules' => $this->getDomain() . ' + WARP · ' . $this->i18n('exit rules'),
-            default => $this->exitLabel($mode, $this->exitNodes($xr)),
-        };
+        $mode = $xr['exitDefault'] ?? 'direct';
+        return $mode === 'direct' ? $this->getDomain() : $this->exitLabel($mode, $this->exitNodes($xr));
     }
 
     private function exitLabel(string $tag, array $nodes): string
@@ -17,7 +13,8 @@ trait BotExitMenu
         return match ($tag) {
             'direct' => $this->i18n('exit direct'),
             'warp' => 'WARP',
-            'rules' => 'WARP · ' . $this->i18n('exit rules'),
+            'enable' => $this->i18n('exit enable'),
+            'disable' => $this->i18n('exit disable'),
             'delete' => $this->i18n('delete'),
             default => isset($nodes[$tag]) ? '↗ ' . substr($tag, 5) : '⛔ ' . htmlspecialchars($tag),
         };
@@ -41,7 +38,7 @@ trait BotExitMenu
         $rows = [[['text' => $this->i18n('add'), 'callback_data' => '/ex add']]];
         foreach (array_slice($rules, $page * 10, 10, true) as $dest => $target) {
             $rows[] = [[
-                'text' => "$dest → " . $this->exitLabel($target, $nodes),
+                'text' => (isset($xr['exitRulesOff'][$dest]) ? '🔴 ' : '') . "$dest → " . $this->exitLabel($target, $nodes),
                 'callback_data' => '/ex r' . $this->shortId($dest),
             ]];
         }
@@ -74,9 +71,8 @@ trait BotExitMenu
         $heading = $this->i18n('exit destinations');
         if ($scope === 'global') {
             $heading = $this->i18n('exit global');
-            $current = $this->defaultExit($xr, $this->getPacConf());
-            $options[] = 'rules';
-            $back = '/xtlswarp';
+            $current = $xr['exitDefault'] ?? 'direct';
+            $back = '/routes';
         } elseif ($scope[0] === 'u') {
             $uid = substr($scope, 1);
             $i = $this->xrIndex($uid);
@@ -102,6 +98,7 @@ trait BotExitMenu
                 return;
             }
             $heading = htmlspecialchars($dest);
+            $options[] = isset($xr['exitRulesOff'][$dest]) ? 'enable' : 'disable';
             $options[] = 'delete';
         } elseif ($scope !== 'add') {
             return;
@@ -118,7 +115,11 @@ trait BotExitMenu
                 $xr['inbounds'][0]['settings']['clients'][$i]['serverExit'] = $choice;
             } elseif (isset($dest)) {
                 if ($choice === 'delete') {
-                    unset($xr['exitRules'][$dest]);
+                    unset($xr['exitRules'][$dest], $xr['exitRulesOff'][$dest]);
+                } elseif ($choice === 'enable') {
+                    unset($xr['exitRulesOff'][$dest]);
+                } elseif ($choice === 'disable') {
+                    $xr['exitRulesOff'][$dest] = true;
                 } else {
                     $xr['exitRules'][$dest] = $choice;
                 }
@@ -129,7 +130,7 @@ trait BotExitMenu
             if (isset($i)) {
                 $this->userXr($i);
             } elseif ($scope === 'global') {
-                $this->xtlswarp();
+                $this->routes();
             } else {
                 $this->exitRulesMenu();
             }

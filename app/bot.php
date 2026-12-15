@@ -346,16 +346,16 @@ class Bot
             case preg_match('~^/id$~', $this->input['message'], $m):
                 $this->send($this->input['chat'], "your id: {$this->input['from']}\nchat id: {$this->input['chat']}", $this->input['message_id']);
                 break;
-            case preg_match('~^/deleteAll (includelist|blocklist|warplist|rulessetlist|white|deny)$~', $this->input['callback'], $m):
+            case preg_match('~^/deleteAll (includelist|blocklist|rulessetlist|white|deny)$~', $this->input['callback'], $m):
                 $this->deleteAll($m[1]);
                 break;
-            case preg_match('~^/exportList (includelist|blocklist|warplist|rulessetlist|white|deny)$~', $this->input['callback'], $m):
+            case preg_match('~^/exportList (includelist|blocklist|rulessetlist|white|deny)$~', $this->input['callback'], $m):
                 $this->exportList($m[1]);
                 break;
             case preg_match('~^/setPort (ad|dnstt) ([01])$~D', $this->input['callback'], $m):
                 $this->setPort($m[1], (bool) $m[2]);
                 break;
-            case preg_match('~^/deleteYes (includelist|blocklist|warplist|rulessetlist|white|deny)$~', $this->input['callback'], $m):
+            case preg_match('~^/deleteYes (includelist|blocklist|rulessetlist|white|deny)$~', $this->input['callback'], $m):
                 $this->deleteYes($m[1]);
                 break;
             case preg_match('~^/pacSearch$~', $this->input['callback']):
@@ -545,7 +545,7 @@ class Bot
             case preg_match('~^/addNipdomain$~', $this->input['callback'], $m):
                 $this->addNipdomain();
                 break;
-            case preg_match('~^/(?P<action>change|delete)(?P<typelist>includelist|blocklist|warplist|rulessetlist|white|deny) (?P<arg>[0-9a-f]{10})(?: (?P<page>\d+))?$~', $this->input['callback'], $m):
+            case preg_match('~^/(?P<action>change|delete)(?P<typelist>includelist|blocklist|rulessetlist|white|deny) (?P<arg>[0-9a-f]{10})(?: (?P<page>\d+))?$~', $this->input['callback'], $m):
                 $this->listPacChange($m['typelist'], $m['action'], $m['arg'], ($m['page'] ?? null) ?: 0);
                 break;
             case preg_match('~^/domain$~', $this->input['callback'], $m):
@@ -585,11 +585,8 @@ class Bot
             case preg_match('~^/(warpMode|warpExit) ~', $this->input['callback']):
                 $this->routes(); // stale buttons from before the selector
                 break;
-            case preg_match('~^/routes(?: (\d+))?$~', $this->input['callback'], $m):
+            case preg_match('~^/(?:routes|xtlswarp)(?: \d+)?$~', $this->input['callback']):
                 $this->routes();
-                break;
-            case preg_match('~^/xtlswarp(?: (\d+))?$~', $this->input['callback'], $m):
-                $this->xtlswarp(($m[1] ?? null) ?: 0);
                 break;
             case preg_match('~^/xtlsrulesset(?: (\d+))?$~', $this->input['callback'], $m):
                 $this->xtlsrulesset(($m[1] ?? null) ?: 0);
@@ -621,7 +618,7 @@ class Bot
             case preg_match('~^/selfFakeDomain$~', $this->input['callback'], $m):
                 $this->selfFakeDomain();
                 break;
-            case preg_match('~^/include (includelist|blocklist|warplist|rulessetlist|white|deny)$~', $this->input['callback'], $m):
+            case preg_match('~^/include (includelist|blocklist|rulessetlist|white|deny)$~', $this->input['callback'], $m):
                 $this->include($m[1]);
                 break;
             case preg_match('~^/addOverrideHtml$~', $this->input['callback'], $m):
@@ -639,7 +636,7 @@ class Bot
             case preg_match('~^/import( yes)?$~', $this->input['callback'], $m):
                 $this->import(!empty($m[1]));
                 break;
-            case preg_match('~^/importList (includelist|blocklist|warplist|rulessetlist|white|deny)$~', $this->input['callback'], $m):
+            case preg_match('~^/importList (includelist|blocklist|rulessetlist|white|deny)$~', $this->input['callback'], $m):
                 $this->importList($m[1]);
                 break;
             case !empty($this->input['reply']):

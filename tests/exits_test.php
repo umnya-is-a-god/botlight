@@ -11,11 +11,22 @@ class ExitTestBot extends Bot
     public array $allowedClients = [];
     public function getAdguard(): array { return ['dns' => ['allowed_clients' => $this->allowedClients]]; }
     public int $changes = 0;
+    public bool $reject = false;
+    public bool $legacyTemplate = false;
+    public array $sets = [];
+    public function setPacConf(array $conf) { $this->pacData = $conf; }
+    public function importPac(array $pac) { $this->pacData = $pac; }
+    public function cloakNginx($reload = true) {}
+    public function setUpstreamDomain($domain) {}
+    public function adguardXrayClients() {}
     public function config(): array { return ['admin' => [1, 2]]; }
     public function getPacConf() { return $this->pacData; }
     public function getXray() { return $this->xr; }
     public function restartXray($c, $norestart = false, $rename = null)
     {
+        if ($this->reject) {
+            return false;
+        }
         $this->xr = $this->xrayNormalize($c);
         $this->changes++;
         return true;
@@ -30,7 +41,31 @@ class ExitTestBot extends Bot
     }
     public function originTemplate(string $type): array
     {
-        return bot_read_json(__DIR__ . "/../config/$type.json");
+        $c = bot_read_json(__DIR__ . "/../config/$type.json");
+        if ($this->legacyTemplate) {
+            $c['route']['rules'][] = ['outbound' => '~outbound~', 'createruleset' => [[
+                'name' => 'warp', 'interval' => '30s', 'rules' => [['domain_suffix' => '~warp~']],
+            ]]];
+        }
+        return $c;
+    }
+    public function createRuleSet($route, $uid, $domain)
+    {
+        $this->sets = [];
+        foreach ($route['rules'] as $rule) {
+            foreach ($rule['createruleset'] ?? [] as $set) {
+                $this->sets[$set['name']] = $set['rules'][0]['domain_suffix'];
+            }
+        }
+        return parent::createRuleSet($route, $uid, $domain);
+    }
+    public function createClashRules(string $name, array $list): void
+    {
+        $this->sets[$name] = $list;
+    }
+    public function createSrs(string $name, array $rules)
+    {
+        $this->sets[$name] = $rules[0]['domain_suffix'];
     }
 }
 
@@ -120,23 +155,91 @@ $b->xray();
 check('CDN shown for WS', str_contains(json_encode($b->buttons), 'addLinkDomain'));
 unset($b->pacData['bridge']);
 $b->pacData['transport'] = 'Reality';
-$b->pacData['warplist'] = ['test.org' => false, 'example.org' => true];
+$base = $b->xr;
+$settings = $b->pacData;
+$b->pac = sys_get_temp_dir() . '/exit-test-' . bin2hex(random_bytes(6));
+$b->xr['exitDefault'] = 'rules';
+$b->xr['exitRules'] = ['example.org' => 'node-de', '192.0.2.0/24' => 'direct'];
+$b->pacData['warplist'] = ['EXAMPLE.ORG.' => true, '192.0.2.35/24' => true, 'test.org' => false,
+    '2001:db8::1/64' => false, '2001:db8::2/64' => true, 'new.example.org' => true];
 $b->pacData['blocklist'] = ['example.net' => true];
+$b->pacData['warp_mode'] = 'direct';
+$b->reject = true;
+check('rejected migration retains the original list', !$b->xrayUpdateRules() && count($b->pacData['warplist']) === 6);
+$b->reject = false;
+$b->xrayUpdateRules();
+check('explicit assignments win, old list merged once', $b->xr['exitDefault'] === 'direct'
+    && $b->xr['exitRules'] === ['example.org' => 'node-de', '192.0.2.0/24' => 'direct',
+        'test.org' => 'warp', '2001:db8::/64' => 'warp', 'new.example.org' => 'warp']
+    && $b->xr['exitRulesOff'] === ['test.org' => true] && $b->pacData === $settings + ['blocklist' => ['example.net' => true]]);
+$merged = $b->xr;
+$b->xrayUpdateRules();
+check('disabled entries stay out of Xray on restart', $b->xr == $merged && !str_contains(json_encode($b->xr['routing']), 'test.org'));
 $click('/routes');
 $counts = array_column(array_merge(...$b->buttons), 'text', 'callback_data');
-check('routes totals include disabled', $counts['/xtlswarp'] === 'WARP · 2' && str_ends_with($counts['/xtlsblock'], ' · 1')
-    && str_ends_with($counts['/xtlsrulesset'], ' · 0'));
-unset($b->pacData['warplist'], $b->pacData['blocklist']);
-$routes = array_column(array_merge(...$b->buttons), 'callback_data');
-check('routes links to WARP list without duplicate selector', in_array('/xtlswarp', $routes, true) && !in_array('/ex global', $routes, true));
+check('one selector, one destination list', array_keys($counts) === ['/ex global', '/exRules', '/xtlsblock', '/xtlsrulesset', '/happRouting', '/xray']
+    && $counts['/ex global'] === 'Default exit · vpn.example.org');
+check('routes totals include disabled', str_ends_with($counts['/exRules'], ' · 5') && str_ends_with($counts['/xtlsblock'], ' · 1')
+    && $counts['/xtlsrulesset'] === 'Ruleset · 0');
 $click('/xtlswarp');
-check('WARP list starts with default exit', $b->buttons[0][0]['callback_data'] === '/ex global');
-$click('/ex global');
-check('back to WARP list', end($b->buttons)[0]['callback_data'] === '/xtlswarp');
+check('old button opens routes', $b->buttons[0][0]['callback_data'] === '/ex global');
+$click('/ex global rules');
+check('old default button cannot re-enable legacy mode', end($b->buttons)[0]['callback_data'] === '/routes'
+    && !in_array('/ex global rules', array_column(array_merge(...$b->buttons), 'callback_data'), true) && $b->xr == $merged);
+$b->addInclude('stale.example', 'warplist');
+$b->importListFile('', 'warplist');
+check('old prompts cannot write a second list', !isset($b->pacData['warplist']));
+$b->pacData['includelist'] = ['new.example.org' => true, 'pac.example' => true];
+$_GET = ['s' => $uid, 't' => 'si'];
+ob_start();
+$b->subscription();
+ob_end_clean();
+check('one provider for all active destinations', !isset($b->sets['warp']) && $b->sets['pac'] === [
+    'new.example.org', 'pac.example', 'example.org', '192.0.2.0/24', '2001:db8::/64']);
+$_GET['r'] = 'warp';
+$b->subscription();
+$warp = ['2001:db8::/64', 'new.example.org'];
+check('old sing-box provider URL still serves active WARP rules', $b->sets['warp'] === $warp);
+$b->sets = [];
+$_GET['t'] = 'cl';
+$b->subscription();
+check('old mihomo provider URL still serves active WARP rules', $b->sets === ['warp' => $warp]);
+$_GET['t'] = 'si';
+unset($_GET['r']);
+$b->legacyTemplate = true;
+ob_start();
+$b->subscription();
+ob_end_clean();
+check('legacy template has disjoint lists', $b->sets['warp'] === $warp && $b->sets['pac'] === ['pac.example', 'example.org', '192.0.2.0/24']);
+$b->legacyTemplate = false;
+$target = '/ex r' . $b->shortId('test.org');
+$click('/exRules');
+check('disabled destination is marked', str_contains(json_encode($b->buttons, JSON_UNESCAPED_UNICODE), '🔴 test.org'));
+$click("$target direct");
+check('changing a disabled rule keeps it off', isset($b->xr['exitRulesOff']['test.org']) && $b->xr['exitRules']['test.org'] === 'direct');
+$click("$target enable");
+check('enable migrated rule', str_contains(json_encode($b->xr['routing']), 'domain:test.org'));
+$click("$target disable");
+$click("$target delete");
+$b->xrayUpdateRules();
+check('deletion survives restart', !isset($b->xr['exitRules']['test.org']) && !isset($b->xr['exitRulesOff']['test.org']));
+foreach (['direct', 'warp'] as $default) {
+    $b->applyBackup(['pac' => ['warplist' => ['test.org' => true]], 'xray' => ['exitDefault' => $default] + $base], true);
+    check("inactive list with $default remains off", $b->xr['exitDefault'] === $default && isset($b->xr['exitRulesOff']['test.org'])
+        && !str_contains(json_encode($b->xr['routing']), 'test.org'));
+}
+$b->applyBackup(['pac' => ['warplist' => ['test.org' => true]], 'xray' => ['exitDefault' => 'node-nl'] + $base], true);
+check('restore honours inactive external default', isset($b->xr['exitRulesOff']['test.org']) && $b->xr['exitDefault'] === 'node-nl'
+    && count($b->exitNodes($b->xr)) === 2);
+$b->applyBackup(['pac' => ['warplist' => ['off.example' => true]]], true);
+check('PAC-only restore keeps current assignments', isset($b->xr['exitRulesOff']['off.example'], $b->xr['exitRulesOff']['test.org']));
+unlink(dirname($b->pac) . '/.' . basename($b->pac) . '.lock');
+$b->pacData = $settings;
+$b->xr = $base;
 $click("/ex u$uid");
 check('inherited server shown by domain', str_contains($b->buttons[0][0]['text'], 'vpn.example.org'));
 $click('/ex global node-de');
-check('selection returns to updated WARP list', $b->buttons[0][0]['callback_data'] === '/ex global'
+check('selection returns to updated routes', $b->buttons[0][0]['callback_data'] === '/ex global'
     && str_contains($b->buttons[0][0]['text'], '↗ de'));
 $click("/ex u$uid");
 check('inherited external node shown by alias', str_contains($b->buttons[0][0]['text'], '↗ de'));
