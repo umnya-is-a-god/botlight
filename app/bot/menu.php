@@ -529,28 +529,23 @@ trait BotMenu
                 'text'          => $this->i18n('auto update') . ': ' .  $this->i18n(!empty($conf['autoupdate']) ? 'on' : 'off'),
                 'callback_data' => "/autoupdate",
             ],
-        ];
-        // cover page at the site root ("fake html"); the monthly reset of
-        // the Xray and OpenConnect traffic
-        $fake   = is_file(BOT_DATA . '/www/override.html');
-        $data[] = [
-            [
-                'text'          => $this->i18n('fake html') . ': ' . $this->i18n($fake ? 'on' : 'off'),
-                'callback_data' => '/addOverrideHtml',
-            ],
             [
                 'text'          => $this->i18n('auto reset stats') . ': ' . $this->i18n(!empty($conf['reset_monthly']) ? 'on' : 'off'),
                 'callback_data' => '/switchMonthlyStats',
             ],
         ];
+        $fake = is_file(BOT_DATA . '/www/override.html');
+        $cover = [[
+            'text'          => $this->i18n('fake html') . ': ' . $this->i18n($fake ? 'on' : 'off'),
+            'callback_data' => '/addOverrideHtml',
+        ]];
         if ($fake) {
-            $data[] = [
-                [
-                    'text'          => $this->i18n('delete') . ' ' . $this->i18n('fake html'),
-                    'callback_data' => '/delOverrideHtml',
-                ],
+            $cover[] = [
+                'text'          => $this->i18n('delete') . ' ' . $this->i18n('fake html'),
+                'callback_data' => '/delOverrideHtml',
             ];
         }
+        $data[] = $cover;
         $data[] = [
             [
                 'text'          => $this->i18n('manage updates'),
