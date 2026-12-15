@@ -47,7 +47,7 @@ dialog::backdrop{background:#0007}
 <form autocomplete="off">
 <h2 id="heading"></h2>
 <label for="alias" id="nameLabel"></label>
-<input id="alias" placeholder="de" maxlength="12" pattern="[a-z][a-z0-9_\-]{0,11}" required autocapitalize="none" spellcheck="false">
+<input id="alias" placeholder="de" maxlength="12" pattern="[A-Za-z][A-Za-z0-9_\-]{0,11}" required autocapitalize="none" spellcheck="false">
 <small id="hint"></small>
 <label id="sourceLabel" for="source"></label>
 <textarea id="source" rows="3" maxlength="32768" autocapitalize="none" spellcheck="false" autocorrect="off" placeholder="vless://…" required></textarea>
@@ -78,11 +78,11 @@ const errors = {
     failed: text('Could not apply the configuration. Check Xray.', 'Не удалось применить настройки. Проверьте Xray.')
 };
 byId('nameLabel').textContent = text('Node name', 'Имя ноды');
-byId('hint').textContent = text('Start with a–z. Up to 12 characters, a–z, 0–9, _ or -.', 'До 12 знаков (a–z, 0–9, _ и -). Начните с буквы.');
+byId('hint').textContent = text('Start with a letter. Up to 12 characters (A–Z, a–z, 0–9, _ or -).', 'До 12 знаков (A–Z, a–z, 0–9, _ и -). Начните с буквы.');
 byId('sourceLabel').textContent = text('VLESS link or WireGuard profile', 'Ссылка VLESS или профиль WireGuard');
 byId('fileLabel').textContent = text('Or choose a .conf file', 'Или выберите файл .conf');
 byId('listTitle').textContent = text('Saved nodes', 'Сохранённые ноды');
-byId('notice').textContent = text('Saving briefly restarts Xray. Assign the exit separately in Vless.', 'При сохранении Xray перезапустится. Назначьте выход отдельно в Vless.');
+byId('notice').textContent = text('Saving briefly restarts Xray. Assign the exit in Vless. Names used in domain or subnet rules appear in subscriptions.', 'При сохранении Xray перезапустится. Назначьте выход в Vless. Имена нод из правил для доменов и подсетей видны в подписках.');
 byId('cancel').textContent = byId('no').textContent = text('Cancel', 'Отмена');
 let revision = '', editing = '', pending = false;
 function status(message, error = false) {

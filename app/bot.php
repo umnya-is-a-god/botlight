@@ -579,7 +579,7 @@ class Bot
             case preg_match('~^/exRules(?: (\d+))?$~D', $this->input['callback'], $m):
                 $this->exitRulesMenu((int) ($m[1] ?? 0));
                 break;
-            case preg_match('~^/ex (global|add|u[\w-]{1,40}|r[0-9a-f]{10})(?: ([a-z0-9_-]{1,17}))?$~D', $this->input['callback'], $m):
+            case preg_match('~^/ex (global|add|u[\w-]{1,40}|r[0-9a-f]{10})(?: ([A-Za-z0-9_-]{1,17}))?$~D', $this->input['callback'], $m):
                 $this->exitMenu($m[1], $m[2] ?? '');
                 break;
             case preg_match('~^/(warpMode|warpExit) ~', $this->input['callback']):

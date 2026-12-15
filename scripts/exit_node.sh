@@ -6,7 +6,7 @@ case "$1" in
     exit-add|exit-replace|exit-remove) ;;
     *) exit 2 ;;
 esac
-[[ ${NAME:-} =~ ^[a-z][a-z0-9_-]{0,11}$ ]] || { echo 'NAME must match [a-z][a-z0-9_-]{0,11}' >&2; exit 2; }
+[[ ${NAME:-} =~ ^[A-Za-z][A-Za-z0-9_-]{0,11}$ ]] || { echo 'NAME must match [A-Za-z][A-Za-z0-9_-]{0,11}' >&2; exit 2; }
 run_node_command() { docker compose exec -T php php exit_node.php "$1" "$NAME"; }
 if [[ "$1" == exit-remove ]]; then
     run_node_command "$1" </dev/null

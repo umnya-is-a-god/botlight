@@ -3,6 +3,11 @@ require __DIR__ . '/lib.php';
 require __DIR__ . '/../app/storage.php';
 require __DIR__ . '/../app/bot.php';
 
+// The plain PHP CI runner has no YAML extension.
+if (!function_exists('yaml_emit')) {
+    function yaml_emit($value) { return json_encode($value); }
+}
+
 class ExitTestBot extends Bot
 {
     public array $xr;
@@ -42,8 +47,13 @@ class ExitTestBot extends Bot
     public function originTemplate(string $type): array
     {
         $c = bot_read_json(__DIR__ . "/../config/$type.json");
-        if ($this->legacyTemplate) {
-            $c['route']['rules'][] = ['outbound' => '~outbound~', 'createruleset' => [[
+        if ($this->legacyTemplate && $type === 'clash') {
+            array_splice($c['rules'], -1, 0, [[
+                'type' => 'RULE-SET', 'list' => '~warp~', 'action' => 'PROXY', 'interval' => 60,
+                'behavior' => 'classical', 'name' => 'warp',
+            ]]);
+        } elseif ($this->legacyTemplate) {
+            $c['route']['rules'][] = ['outbound' => '~outbound~', 'addruleset' => true, 'createruleset' => [[
                 'name' => 'warp', 'interval' => '30s', 'rules' => [['domain_suffix' => '~warp~']],
             ]]];
         }
@@ -113,6 +123,11 @@ $click = function ($value) use ($b) {
     $b->input['callback'] = $value;
     $b->action();
 };
+$b->xr['outbounds'][] = $b->parseExit('West_123-ABC', $url);
+$click("/ex u$uid node-West_123-ABC");
+check('mixed-case name can be selected for a user', ($b->xr['inbounds'][0]['settings']['clients'][0]['serverExit'] ?? '') === 'node-West_123-ABC'
+    && in_array('node-West_123-ABC', array_column($b->xr['routing']['rules'], 'outboundTag'), true));
+$b->xr = $b->xrayNormalize($xr);
 $b->pacData['adminhash'] = bin2hex(random_bytes(16));
 $ad = $b->adguardMenu();
 $panel = 'https://vpn.example.org/webapp' . $b->pacData['adminhash'] . '/';
@@ -136,6 +151,8 @@ check('ocserv keeps client URL without browser login', !str_contains($new, 'camo
     && str_contains($new, 'camouflage_secret = "demo"') && $new === $b->ocservConf($new));
 $b->pacData['bridge'] = 'example.org';
 $b->xray();
+check('Vless first row pairs stats with the current outbound', array_column($b->buttons[0], 'callback_data') === ['/resetXrStats', '/mainOutbound']
+    && $b->buttons[0][1]['text'] === $b->i18n('main outbound name: ') . 'proxy');
 check('exit HTTPS setup prompt', str_contains(json_encode($b->buttons), 'exitHttps'));
 $b->pacData['letsencrypt'] = 'letsencrypt';
 $b->xray();
@@ -190,11 +207,55 @@ $b->addInclude('stale.example', 'warplist');
 $b->importListFile('', 'warplist');
 check('old prompts cannot write a second list', !isset($b->pacData['warplist']));
 $b->pacData['includelist'] = ['new.example.org' => true, 'pac.example' => true];
-$_GET = ['s' => $uid, 't' => 'si'];
-ob_start();
+$profile = function (string $type) use ($b, $uid) {
+    $_GET = ['s' => $uid, 't' => $type];
+    ob_start();
+    $b->subscription();
+    $text = ob_get_clean();
+    return $type === 'cl' && function_exists('yaml_parse') ? yaml_parse($text) : json_decode($text, true, 512, JSON_THROW_ON_ERROR);
+};
+$source = function ($url) {
+    return json_decode(base64_decode(strtr(basename($url), '-_', '+/')), true)['r'];
+};
+$loadSet = function ($url) use ($b, $source) {
+    $_GET['r'] = $source($url);
+    $b->sets = [];
+    $b->subscription();
+    return $b->sets;
+};
+$expected = ['WARP' => ['new.example.org'], 'node-de' => ['example.org'], 'WARP.2' => ['2001:db8::/64'],
+    'server-direct' => ['192.0.2.0/24'], 'pac' => ['pac.example']];
+foreach (['si', 'cl'] as $type) {
+    $config = $profile($type);
+    if ($type === 'si') {
+        $providers = array_column($config['route']['rule_set'], 'url', 'tag');
+        $labels = [];
+        foreach ($config['route']['rules'] as $r) {
+            if (($r['outbound'] ?? '') === 'proxy') {
+                $labels[] = $r['rule_set'];
+            }
+        }
+        check('sing-box distinct labels retain VLESS', $labels === array_map(fn($name) => [$name], array_keys($expected)));
+    } else {
+        $providers = array_map(fn($p) => $p['url'] ?? '', $config['rule-providers']);
+        check('mihomo honours template order and original action',
+            array_slice($config['rules'], 3, -1) === array_map(fn($name) => "RULE-SET, $name, PROXY", array_keys($expected)));
+    }
+    foreach ($expected as $name => $items) {
+        check("$type $name refresh", $loadSet($providers[$name]) === [$name => $items]);
+    }
+    $b->xr['exitRules']['added.example'] = 'node-West_123-ABC';
+    $fallback = $loadSet($providers['pac']);
+    check("$type stale profile keeps every active destination", $fallback === ['pac' => [
+        'new.example.org', 'pac.example', 'example.org', '192.0.2.0/24', '2001:db8::/64', 'added.example']]);
+    check("$type stale label no longer claims traffic", $loadSet($providers['WARP']) === ['WARP' => []]);
+    $refreshed = json_encode($profile($type));
+    check("$type new alias shown after refresh", str_contains($refreshed, 'node-West_123-ABC'));
+    unset($b->xr['exitRules']['added.example']);
+}
+$_GET = ['s' => $uid, 't' => 'si', 'r' => 'pac'];
 $b->subscription();
-ob_end_clean();
-check('one provider for all active destinations', !isset($b->sets['warp']) && $b->sets['pac'] === [
+check('old aggregate PAC provider still covers all active routes', $b->sets['pac'] === [
     'new.example.org', 'pac.example', 'example.org', '192.0.2.0/24', '2001:db8::/64']);
 $_GET['r'] = 'warp';
 $b->subscription();
@@ -207,11 +268,27 @@ check('old mihomo provider URL still serves active WARP rules', $b->sets === ['w
 $_GET['t'] = 'si';
 unset($_GET['r']);
 $b->legacyTemplate = true;
-ob_start();
-$b->subscription();
-ob_end_clean();
-check('legacy template has disjoint lists', $b->sets['warp'] === $warp && $b->sets['pac'] === ['pac.example', 'example.org', '192.0.2.0/24']);
+$profile('si');
+check('legacy template uses the same labels without duplicate warp',
+    $b->sets === ['block' => ['example.net']] + $expected);
+$clash = $profile('cl');
+check('legacy mihomo template has just one WARP domain match', in_array('RULE-SET, WARP, PROXY', $clash['rules'], true)
+    && !isset($clash['rule-providers']['warp']));
 $b->legacyTemplate = false;
+$b->xr['exitRules'] = ['192.0.2.0/24' => 'warp', '192.0.2.8' => 'node-de',
+    '2001:db8::/32' => 'node-de', '2001:db8::/64' => 'warp', '2001:db8::1' => 'direct'];
+$b->xr['exitDefault'] = 'node-Global';
+$b->xr['inbounds'][0]['settings']['clients'][0]['serverExit'] = 'node-Personal';
+foreach (['si', 'cl'] as $type) {
+    $rendered = json_encode($profile($type));
+    check("$type no personal or global alias in client", !str_contains($rendered, 'node-Global') && !str_contains($rendered, 'node-Personal'));
+}
+$profile('si');
+check('specific IPs and subnets precede larger networks', array_slice($b->sets, 1, -1) === [
+    'server-direct' => ['2001:db8::1'], 'WARP' => ['2001:db8::/64'], 'node-de' => ['192.0.2.8'],
+    'WARP.2' => ['192.0.2.0/24'], 'node-de.2' => ['2001:db8::/32'],
+]);
+$b->xr = $merged;
 $target = '/ex r' . $b->shortId('test.org');
 $click('/exRules');
 check('disabled destination is marked', str_contains(json_encode($b->buttons, JSON_UNESCAPED_UNICODE), '🔴 test.org'));

@@ -32,7 +32,8 @@ inputs() {
                     sh scripts/release.sh SagerNet/sing-box "latest:${series:?}" 'sing-box-{v}-linux-amd64-musl.tar.gz' --metadata ;;
                 wg) sh scripts/release.sh ViRb3/wgcf latest:v 'wgcf_{v}_linux_amd64' --metadata ;;
             esac ;;
-        ng|oc|ad) ;;
+        oc) sha256sum dockerfile/ocserv-redirect.patch ;;
+        ng|ad) ;;
         *) exit 2 ;;
     esac
 }

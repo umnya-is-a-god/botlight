@@ -318,6 +318,157 @@ trait BotSubscription
         return ($c['domain'] ?? null) ?: $this->ip;
     }
 
+    // Keys for a subdomain or a narrower network start with their parent's
+    // key. Sorting them lets us find the closest parent in a single pass.
+    private function exitPrefix(string $dest): string
+    {
+        if (!$this->validIpOrCidr($dest)) {
+            return 'd.' . strrev($dest) . '.';
+        }
+        [$ip, $length] = array_pad(explode('/', $dest, 2), 2, null);
+        $bytes = unpack('C*', inet_pton($ip));
+        $bits = implode('', array_map(fn($byte) => sprintf('%08b', $byte), $bytes));
+        return (str_contains($ip, ':') ? 'v6.' : 'v4.') . substr($bits, 0, $length === null ? null : (int) $length);
+    }
+
+    private function exitProviders(array $routes, array $pac): array
+    {
+        $sorted = [];
+        foreach ($routes as $dest => $target) {
+            $name = match ($target) {
+                'warp' => 'WARP',
+                'direct' => 'server-direct',
+                default => is_string($target) && $this->isExitNodeTag($target) ? $target : null,
+            };
+            if ($name !== null) {
+                $sorted[$this->exitPrefix($dest)] = [$dest, $name];
+                unset($pac[$dest]);
+            } else {
+                // Older web views only recorded that a destination needs VLESS.
+                $pac[$dest] = true;
+            }
+        }
+        ksort($sorted, SORT_STRING);
+        $ancestors = $layers = [];
+        foreach ($sorted as $prefix => [$dest, $name]) {
+            while ($ancestors && !str_starts_with($prefix, end($ancestors)[0])) {
+                array_pop($ancestors);
+            }
+            $parent = end($ancestors);
+            $depth = $parent ? $parent[2] + (int) ($parent[1] !== $name) : 0;
+            $ancestors[] = [$prefix, $name, $depth];
+            $layers[$prefix[0] === 'd' ? 0 : 1][$depth][$name][] = $dest;
+        }
+
+        // Match Xray's priority: domains before networks, exceptions before
+        // their parents. Repeated names can occur for nested A -> B -> A.
+        $sets = $counts = [];
+        $last = null;
+        foreach ([$layers[0] ?? [], $layers[1] ?? []] as $levels) {
+            krsort($levels);
+            foreach ($levels as $groups) {
+                ksort($groups);
+                foreach ($groups as $name => $items) {
+                    if ($last === $name) {
+                        array_push($sets[array_key_last($sets)], ...$items);
+                        continue;
+                    }
+                    $n = $counts[$name] = ($counts[$name] ?? 0) + 1;
+                    $sets[$n === 1 ? $name : "$name.$n"] = $items;
+                    $last = $name;
+                }
+            }
+        }
+        $sets['pac'] = array_keys($pac);
+        // Only a change to the set of names or their priority requires a new
+        // subscription. Edits within those sets use the same refresh URLs.
+        $source = 'exit.' . substr(hash('sha256', implode(',', array_keys($sets))), 0, 16) . '.';
+        return [$source, $sets];
+    }
+
+    // Expand only a standard ~pac~ provider. Preserve its outbound and position
+    // relative to the template's own block, process and direct rules.
+    private function labelExitProviders(array $c, bool $sing, array $sets, string $source): array
+    {
+        $rules = $sing ? ($c['route']['rules'] ?? []) : ($c['rules'] ?? []);
+        $taken = $sing ? array_column($c['route']['rule_set'] ?? [], 'tag') : array_keys($c['rule-providers'] ?? []);
+        $slots = [];
+        foreach ($rules as $i => $rule) {
+            if ($sing) {
+                $providers = $rule['createruleset'] ?? [];
+                $taken = array_merge($taken, array_column($providers, 'name'));
+                if (count($providers) !== 1 || !isset($providers[0]) || isset($rule['rule_set'])) {
+                    continue;
+                }
+                $provider = $providers[0];
+                $list = $provider['rules'][0]['domain_suffix'] ?? null;
+                if (($provider['rules'] ?? []) !== [['domain_suffix' => $list]]) {
+                    continue;
+                }
+            } else {
+                $provider = $rule;
+                $taken[] = $rule['name'] ?? '';
+                $list = $rule['list'] ?? null;
+                if (($rule['type'] ?? '') !== 'RULE-SET' || ($rule['behavior'] ?? '') !== 'classical') {
+                    continue;
+                }
+            }
+            $name = $provider['name'] ?? '';
+            if (in_array($name, ['pac', 'warp'], true) && $list === "~$name~") {
+                if (isset($slots[$name])) {
+                    return $c;
+                }
+                $slots[$name] = $i;
+            }
+        }
+        if (!isset($slots['pac']) || array_intersect($taken, array_diff(array_keys($sets), ['pac']))) {
+            return $c;
+        }
+        $base = $rules[$slots['pac']];
+        // Old templates often include a second, identical rule for ~warp~.
+        // Leave custom actions and independent WARP filters alone.
+        if (str_contains(json_encode($c), '"~warp~"')) {
+            if (!isset($slots['warp'])) {
+                return $c;
+            }
+            $action = $sing ? 'outbound' : 'action';
+            $legacy = $rules[$slots['warp']];
+            if (($legacy[$action] ?? null) !== ($base[$action] ?? null)
+                || abs($slots['pac'] - $slots['warp']) !== 1
+                || ($sing && array_diff_key($legacy + $base, array_flip(['outbound', 'createruleset', 'addruleset'])))) {
+                return $c;
+            }
+            unset($rules[$slots['warp']]);
+        }
+        $result = [];
+        foreach ($rules as $i => $rule) {
+            if ($i !== $slots['pac']) {
+                $result[] = $rule;
+                continue;
+            }
+            foreach ($sets as $name => $items) {
+                $copy = $base;
+                $provider = ['name' => $name, 'exitSource' => $source . $name];
+                if ($sing) {
+                    $provider['rules'] = [['domain_suffix' => $items]];
+                    $copy['createruleset'][0] = $provider + $base['createruleset'][0];
+                    if ($name !== 'pac') {
+                        unset($copy['addruleset']);
+                    }
+                } else {
+                    $copy = $provider + ['list' => $items] + $base;
+                }
+                $result[] = $copy;
+            }
+        }
+        if ($sing) {
+            $c['route']['rules'] = $result;
+        } else {
+            $c['rules'] = $result;
+        }
+        return $c;
+    }
+
     public function subscription()
     {
         switch ($_GET['t']) {
@@ -349,13 +500,31 @@ trait BotSubscription
         $uid      = $client['id'];
         $email    = $client['email'];
         $pac    = $this->getPacConf();
-        $pac["{$type}templates"] = $this->getTemplates($type);
         if ($type == 'sing' && ($pac['transport'] ?? '') == 'xhttp') {
             // sing-box has no XHTTP transport: an error, not a config it rejects
             header('Content-Type: text/plain', true, 404);
             echo 'sing-box does not support the XHTTP transport';
             exit;
         }
+        $routes = $this->activeExitRules($xr);
+        $included = array_filter($pac['includelist'] ?? []);
+        $destinations = $included + $routes;
+        $requested = is_string($_GET['r'] ?? null) ? $_GET['r'] : '';
+        if (preg_match('/^(exit\.[a-f0-9]{16}\.)([A-Za-z0-9_.-]+)$/D', $requested, $match)) {
+            [$source, $sets] = $this->exitProviders($routes, $included);
+            $name = isset($sets[$match[2]]) ? $match[2] : 'empty';
+            // Stale providers must not lose destinations or claim a wrong
+            // exit. Route the current union through PAC until the next import.
+            $items = $match[1] === $source ? ($sets[$name] ?? [])
+                : ($name === 'pac' ? array_keys($destinations) : []);
+            if ($type === 'sing') {
+                $this->createSrs($name, [['domain_suffix' => $items]]);
+            } else {
+                $this->createClashRules($name, $items);
+            }
+            return;
+        }
+        $pac["{$type}templates"] = $this->getTemplates($type);
         $domain = $this->requestDomain($pac);
         $scheme = empty($this->nginxGetTypeCert()) ? 'http' : 'https';
         $hash   = $this->getHashBot();
@@ -516,10 +685,14 @@ trait BotSubscription
                 }
                 break;
         }
+        if ($requested === '' && $routes) {
+            [$source, $sets] = $this->exitProviders($routes, $included);
+            if (count($sets) > 1) {
+                $c = $this->labelExitProviders($c, $type === 'sing', $sets, $source);
+            }
+        }
         $templateJson = json_encode($c);
-        $routes = $this->activeExitRules($xr);
         $warp = array_filter($routes, fn($tag) => $tag === 'warp');
-        $destinations = array_filter($pac['includelist'] ?? []) + $routes;
         // Older custom templates have a separate provider for WARP.
         if (str_contains($templateJson, '"~warp~"')) {
             $destinations = array_diff_key($destinations, $warp);
@@ -753,7 +926,7 @@ trait BotSubscription
                     }
                     $c['rule-providers'][$v['name']] = [
                         'type'     => 'http',
-                        'url'      => $this->subLink($scheme, $domain, 'cl', $uid, $v['name']),
+                        'url'      => $this->subLink($scheme, $domain, 'cl', $uid, $v['exitSource'] ?? $v['name']),
                         'interval' => $v['interval'],
                         'behavior' => $v['behavior'],
                         'format'   => 'yaml',
@@ -1008,7 +1181,7 @@ trait BotSubscription
                     }
                     $ruleset[] = [
                         "tag"             => $r['name'],
-                        "url"             => $this->subLink($scheme, $domain, 'si', $uid, $r['name']),
+                        "url"             => $this->subLink($scheme, $domain, 'si', $uid, $r['exitSource'] ?? $r['name']),
                         "update_interval" => $r['interval'],
                         "type"            => "remote",
                         "format"          => "binary",

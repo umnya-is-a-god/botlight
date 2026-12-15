@@ -1,0 +1,21 @@
+--- a/src/worker-vpn.c
++++ b/src/worker-vpn.c
+@@ -1070 +1070,17 @@
+-			if (WSRCONFIG(ws)->camouflage_realm)
++			/* botlight configures default-domain as <oc>.<main>.
++			 * Never reflect Host, the request target or query parameters. */
++			const char *domain = WSRCONFIG(ws)->default_domain;
++			const char *main_host = domain ? strchr(domain, '.') : NULL;
++			if (parser.method == HTTP_GET && !strcmp(ws->req.url, "/") &&
++			    main_host && main_host != domain && main_host[1] != '.' &&
++			    strchr(main_host + 1, '.') && strlen(domain) <= 253 &&
++			    !domain[strspn(domain, "abcdefghijklmnopqrstuvwxyz"
++						   "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-")]) {
++				cstp_printf(ws, "HTTP/1.%u 302 Found\r\n"
++						"Location: https://%s/\r\n"
++						"Cache-Control: no-store\r\n"
++						"Referrer-Policy: no-referrer\r\n"
++						"Content-Length: 0\r\n"
++						"Connection: close\r\n\r\n",
++					    parser.http_minor, main_host + 1);
++			} else if (WSRCONFIG(ws)->camouflage_realm)

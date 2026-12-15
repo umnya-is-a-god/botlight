@@ -200,7 +200,7 @@ trait BotOpenconnect
         $data = [];
         if ($this->isMainAdmin()) {
             $data[] = [[
-                'text' => $this->i18n($disabled ? 'off' : 'on'),
+                'text' => $this->i18n($disabled ? 'off' : 'on') . ' ' . $this->i18n($disabled ? 'state off' : 'state on'),
                 'callback_data' => $disabled ? '/ocPower start' : '/ocPower stop',
             ]];
         }

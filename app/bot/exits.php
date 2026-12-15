@@ -2,13 +2,23 @@
 
 trait BotExits
 {
+    protected function validExitName(string $name): bool
+    {
+        return (bool) preg_match('/^[A-Za-z][A-Za-z0-9_-]{0,11}$/D', $name);
+    }
+
+    private function isExitNodeTag(string $tag): bool
+    {
+        return str_starts_with($tag, 'node-') && $this->validExitName(substr($tag, 5));
+    }
+
     // One source of truth on the main server: the root-only Xray config.
     // The bot only uses aliases in callbacks, route preferences and backups.
     public function exitNodes(array $xr): array
     {
         $nodes = [];
         foreach ($xr['outbounds'] ?? [] as $out) {
-            if (preg_match('/^node-[a-z][a-z0-9_-]{0,11}$/D', $out['tag'] ?? '')
+            if ($this->isExitNodeTag($out['tag'] ?? '')
                 && in_array($out['protocol'] ?? '', ['vless', 'wireguard'], true) && !empty($out['settings'])) {
                 $nodes[$out['tag']] = $out;
             }

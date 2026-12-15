@@ -843,8 +843,6 @@ trait BotXray
                 'text'          => $this->i18n('reset stats'),
                 'callback_data' => '/resetXrStats',
             ],
-        ];
-        $data[] = [
             [
                 'text'          => $this->i18n('main outbound name: ') . ($p['outbound'] ?? 'proxy'),
                 'callback_data' => '/mainOutbound',
@@ -1276,8 +1274,11 @@ trait BotXray
         if (($c['exitDefault'] ?? 'rules') === 'rules') {
             $c = $this->migrateExitRules($c, $this->getPacConf());
         }
-        // Expose active destinations, with a marker for legacy WARP templates.
-        $c['exitRules'] = array_map(fn($tag) => $tag === 'warp' ? 'warp' : true, $this->activeExitRules($c));
+        // Only explicit route aliases are public. Keep unknown assignments
+        // in PAC without passing arbitrary strings from a restored config.
+        $c['exitRules'] = array_map(fn($tag) => is_string($tag)
+            && (in_array($tag, ['warp', 'direct'], true) || $this->isExitNodeTag($tag)) ? $tag : true,
+            $this->activeExitRules($c));
         unset($c['outbounds'], $c['routing'], $c['exitDefault'], $c['exitRulesOff']);
         foreach ($c['inbounds'][0]['settings']['clients'] ?? [] as $k => $client) {
             unset($c['inbounds'][0]['settings']['clients'][$k]['serverExit']);

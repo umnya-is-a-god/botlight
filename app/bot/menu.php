@@ -105,7 +105,7 @@ trait BotMenu
         $domain = ($conf['domain'] ?? null) ?: $this->ip;
         $hash   = $this->getHashBot();
         if ($type == false) {
-            ['behind' => $update, 'branch' => $branch] = $this->gitState();
+            $update = $this->gitState()['behind'];
             // what the cron loop saw a moment ago; looked at now only when
             // the loop is not running
             $st     = $this->cachedStatus();
@@ -117,7 +117,7 @@ trait BotMenu
                 $backup = $this->backupSchedule($conf['backup']) ? "{$b[0]} start / {$b[1]} period" : htmlspecialchars($conf['backup']) . ' - wrong format';
             }
             $cron   = $this->dontshowcron ? '' : $this->i18n($cronOn ? 'on' : 'off') . ' cron';
-            $main[] = 'v' . getenv('VER') . " $branch" . ($update ? ' (have updates)' : '');
+            $main = [];
 
             $widget = $this->getState()['widget'] ?? [];
             $ownWidget = isset($widget['chat']) && $widget['chat'] === (int) ($this->input['chat'] ?? 0);
@@ -129,14 +129,15 @@ trait BotMenu
             }
 
             if (!empty($conf['domain'])) {
-                $main[] = '';
                 $main[] = '<blockquote>';
                 array_push($main, ...$this->domainLines());
                 $main[] = '</blockquote>';
             }
 
             $ports  = $this->getPorts();
-            $main[] = '';
+            if ($main) {
+                $main[] = '';
+            }
 
             // DNSTT is opened with /dnstt; its status shows once it is set up
             $dnstt   = !empty($conf['dnsttDomain']) || !empty($ports['dnstt']['enable']);
@@ -407,6 +408,8 @@ trait BotMenu
     public function configMenu()
     {
         $conf = $this->getPacConf();
+        ['behind' => $update, 'branch' => $branch] = $this->gitState();
+        $text = [htmlspecialchars('v' . getenv('VER') . " $branch") . ($update ? ' (have updates)' : '')];
         if (!empty($conf['domain'])) {
             $text[] = "<blockquote>";
             array_push($text, ...$this->domainLines());

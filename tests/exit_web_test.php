@@ -46,4 +46,10 @@ $b->xr['exitDefault'] = 'node-de';
 check('cannot remove active exit', $b->webExit($remove) === ['error' => 'used']);
 unset($b->xr['exitDefault']);
 check('remove idle exit', $b->webExit($remove)['nodes'] === []);
+$mixed = ['name' => 'West_123-ABC', 'revision' => $list['revision']] + $add;
+$added = $b->webExit($mixed);
+check('mixed-case name survives import and listing', ($added['nodes'][0]['name'] ?? '') === $mixed['name']);
+foreach (['1Invalid', 'Bad name', 'Bad/name', 'LongerThan012', 'Bad,name'] as $name) {
+    check("reject invalid name $name", $b->webExit(['name' => $name] + $mixed) === ['error' => 'invalid']);
+}
 done();

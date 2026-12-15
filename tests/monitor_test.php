@@ -37,6 +37,7 @@ class MonitorBot extends Bot
 }
 
 require __DIR__ . '/../app/i18n.php';
+putenv('VER=1.2.3');
 $b = new MonitorBot('', $i);
 $b->ocOff = false;
 [$menu] = $b->menu(return: true);
@@ -52,23 +53,28 @@ $b->language = 'en';
 $b->input = ['chat' => 1, 'from' => 1, 'message_id' => 7, 'callback_id' => 1, 'callback' => '/ocPower stop', 'message' => ''];
 $b->settings += ['oc_domain' => 'vpn', 'domain' => 'example.org', 'adminhash' => 'test'];
 $b->ocOff = false;
+$b->language = 'ru';
+check('OC status in Russian', $b->ocMenu(false)['data'][0][0]['text'] === '🟢 вкл'
+    && $b->ocMenu(true)['data'][0][0]['text'] === '🔴 выкл');
+$b->language = 'en';
 $on = $b->ocMenu();
+check('OC running switch stops the service', $on['data'][0][0] === ['text' => '🟢 on', 'callback_data' => '/ocPower stop']);
 $b->reply = ['ok' => true];
 $b->action();
 check('OC one click shows red before host response', $b->commands === [['4', null]] && count($b->calls) === 1
-    && json_decode($b->calls[0][1]['reply_markup'], true)['inline_keyboard'][0][0]['text'] === '🔴');
+    && json_decode($b->calls[0][1]['reply_markup'], true)['inline_keyboard'][0][0]['text'] === '🔴 off');
 $b->ocOff = true;
 $b->refreshOcButton(1, 7);
 $off = $b->ocMenu();
 check('OC keeps clients and settings', $on['text'] === $off['text'] && array_slice($on['data'], 1) === array_slice($off['data'], 1)
-    && str_contains(json_encode($off), 'ocUser') && $off['data'][0][0] === ['text' => '🔴', 'callback_data' => '/ocPower start']);
+    && str_contains(json_encode($off), 'ocUser') && $off['data'][0][0] === ['text' => '🔴 off', 'callback_data' => '/ocPower start']);
 check('OC only edits original keyboard', count($b->calls) === 1 && $b->calls[0][0] === 'editMessageReplyMarkup'
     && $b->calls[0][1]['message_id'] === 7 && json_decode($b->calls[0][1]['reply_markup'], true)['inline_keyboard'] === $off['data']);
 $b->input['callback'] = '/ocPower start';
 $b->action();
-check('OC start immediately shows green', json_decode(end($b->calls)[1]['reply_markup'], true)['inline_keyboard'][0][0]['text'] === '🟢');
+check('OC start immediately shows green', json_decode(end($b->calls)[1]['reply_markup'], true)['inline_keyboard'][0][0]['text'] === '🟢 on');
 $b->refreshOcButton(1, 7);
-check('OC failure restores red', json_decode(end($b->calls)[1]['reply_markup'], true)['inline_keyboard'][0][0]['text'] === '🔴');
+check('OC failure restores red', json_decode(end($b->calls)[1]['reply_markup'], true)['inline_keyboard'][0][0]['text'] === '🔴 off');
 $b->action();
 $b->update(1, 7, 'other menu');
 $b->refreshOcButton(1, 7);
@@ -127,7 +133,12 @@ $b->updateMetricsWidget();
 check('current main admin only', $b->calls[4][1]['chat_id'] === 2 && $b->calls[4][0] === 'sendWidget');
 
 $b->input = ['chat' => 2, 'from' => 2, 'message_id' => 42, 'callback_id' => 1, 'callback' => '/metrics 0', 'message' => ''];
-$rows = $b->configMenu()['data'];
+$b->settings['domain'] = 'vpn.example.org';
+$settings = $b->configMenu();
+$rows = $settings['data'];
+check('version and branch only above domains in Settings', str_starts_with($settings['text'], "v1.2.3 dev\n<blockquote>\nDomains:")
+    && !str_contains($b->menu(return: true)[0], 'v1.2.3 dev'));
+unset($b->settings['domain']);
 $preferences = array_values(array_filter($rows, fn($row) => in_array('/menu lang', array_column($row, 'callback_data'), true)));
 check('widget switch in language row', in_array('/metrics 0', array_column($preferences[0], 'callback_data'), true));
 $b->action();

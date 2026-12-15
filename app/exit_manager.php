@@ -29,7 +29,7 @@ class ExitManager extends Bot
             return $this->inventory($this->getXray());
         }
         if (!in_array($action, ['add', 'replace', 'remove'], true)
-            || !preg_match('/^[a-z][a-z0-9_-]{0,11}$/D', $name)) {
+            || !$this->validExitName($name)) {
             return ['error' => 'invalid'];
         }
         try {

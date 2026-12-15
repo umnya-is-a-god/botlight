@@ -16,7 +16,7 @@ trait BotExitImport
 
     public function parseExit(string $name, #[SensitiveParameter] string $input): array
     {
-        if (!preg_match('/^[a-z][a-z0-9_-]{0,11}$/D', $name) || strlen($input) > 32768) {
+        if (!$this->validExitName($name) || strlen($input) > 32768) {
             throw new InvalidArgumentException('Invalid node name or input size');
         }
         $input = trim($input);
