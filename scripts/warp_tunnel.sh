@@ -19,6 +19,7 @@ stop_proxy() {
 }
 
 down() {
+    iptables -R WARP_STRICT 1 -p udp -j REJECT || return 1
     ip link show "$dev" >/dev/null 2>&1 || return 0
     timeout -k 3 20 wg-quick down "$conf" >/dev/null 2>&1
     ! ip link show "$dev" >/dev/null 2>&1
@@ -41,6 +42,21 @@ up() (
     timeout -k 3 25 wg-quick up "$dir/$conf" >/dev/null 2>&1
 )
 
+# On Linux the encrypted UDP packet can retain the original socket's uid.
+# Match the kernel's WireGuard mark AND both UDP ports AND the IPv4 peer.
+# RETURN keeps the normal destination filters in start_wp.sh in force.
+allow_transport() {
+    mark=$(wg show "$dev" fwmark) || return 1
+    sport=$(wg show "$dev" listen-port) || return 1
+    endpoint=$(wg show "$dev" endpoints | awk 'NR==1 {print $2}')
+    printf '%s\n' "$mark" | grep -Eq '^0x[[:xdigit:]]{1,8}$' || return 1
+    [ "$((mark))" -ne 0 ] || return 1
+    [ "$sport" -gt 0 ] && [ "$sport" -le 65535 ] || return 1
+    printf '%s\n' "$endpoint" | grep -Eq '^([0-9]{1,3}\.){3}[0-9]{1,3}:[1-9][0-9]{0,4}$' || return 1
+    iptables -R WARP_STRICT 1 -p udp -m mark --mark "$mark" --sport "$sport" \
+        -d "${endpoint%:*}/32" --dport "${endpoint##*:}" -j RETURN
+}
+
 # A missing handshake or a broken exit can be local to one anycast address.
 # Change only the peer endpoint, keeping the keys, routes and filters intact.
 rotate() {
@@ -57,7 +73,7 @@ rotate() {
         188.114.98.1:2408) next=188.114.99.1 ;;
         *) next=162.159.192.1 ;;
     esac
-    wg set "$dev" peer "$peer" endpoint "$next:2408" 2>/dev/null
+    wg set "$dev" peer "$peer" endpoint "$next:2408" 2>/dev/null && allow_transport
 }
 
 # Only fixed commands, with no inherited proxy settings or account files.
@@ -74,7 +90,7 @@ probe() {
     fi
     addr=$(ip -4 -o addr show dev "$dev" | awk 'NR==1 {split($4,a,"/"); print a[1]}')
     # Check the proxy user's route, not just the root user's interface.
-    if [ -z "$addr" ] || ! ip -4 route get 1.1.1.1 uid "$(id -u nobody)" 2>/dev/null |
+    if [ -z "$addr" ] || ! allow_transport || ! ip -4 route get 1.1.1.1 uid "$(id -u nobody)" 2>/dev/null |
         grep -q " dev $dev "; then
         echo route > "$state"
         down

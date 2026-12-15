@@ -33,7 +33,7 @@ case "$1" in
     up)
         grep -qx 'Endpoint = 192.0.2.1:2408' "$2" &&
             grep -qx 'PersistentKeepalive = 25' "$2" && touch up ;;
-    down) rm -f up ;;
+    down) test ! -e allowed || exit 1; rm -f up ;;
     *) exit 1 ;;
 esac
 EOF
@@ -42,13 +42,28 @@ cat > bin/wg <<'EOF'
 case "$*" in
     "show wgcf-profile latest-handshakes") echo peer "$(cat handshake)" ;;
     "show wgcf-profile peers") echo peer ;;
-    "show wgcf-profile endpoints") echo peer 192.0.2.1:2408 ;;
-    "set wgcf-profile peer peer endpoint 162.159.192.1:2408") touch rotated ;;
+    "show wgcf-profile fwmark") cat mark ;;
+    "show wgcf-profile listen-port") echo 49777 ;;
+    "show wgcf-profile endpoints") echo peer "$(cat endpoint)" ;;
+    "set wgcf-profile peer peer endpoint "*:2408)
+        touch rotated
+        echo "$6" > endpoint ;;
+    *) exit 1 ;;
+esac
+EOF
+cat > bin/iptables <<'EOF'
+#!/bin/sh
+case "$*" in
+    "-R WARP_STRICT 1 -p udp -j REJECT") rm -f allowed ;;
+    "-R WARP_STRICT 1 -p udp -m mark --mark 0xca6c --sport 49777 -d "*" --dport 2408 -j RETURN")
+        test ! -f filter_failed || exit 1
+        echo "$*" > allowed ;;
     *) exit 1 ;;
 esac
 EOF
 cat > bin/chroot <<'EOF'
 #!/bin/sh
+test -s allowed || exit 1
 test -z "${HTTPS_PROXY:-}" || exit 1
 test "$1" = "$PWD/run/warp-check" || exit 1
 shift
@@ -74,11 +89,14 @@ refused() {
     test ! -f run/warp-ready
 }
 echo wgcf-profile > route
+echo 0xca6c > mark
+echo 192.0.2.1:2408 > endpoint
 export HTTPS_PROXY=http://proxy.invalid
 date +%s > handshake
 echo warp=on > trace
 sh tunnel.sh check
 test "$(cat run/warp-ready)" = 192.0.2.2
+grep -Fq -- '-d 192.0.2.1/32 --dport 2408 -j RETURN' allowed
 grep -qx 'Endpoint = engage.cloudflareclient.com:2408' wgcf-profile.conf
 rm traced
 echo eth0 > route
@@ -87,6 +105,22 @@ test ! -e traced
 test ! -e up
 test "$(cat run/warp-state)" = route
 echo wgcf-profile > route
+for bad in off 0x0 invalid; do
+    echo "$bad" > mark
+    refused
+    test ! -e allowed
+    test ! -e traced
+done
+echo 0xca6c > mark
+echo '(none)' > endpoint
+refused
+test ! -e allowed
+echo 192.0.2.1:2408 > endpoint
+touch filter_failed
+refused
+test ! -e allowed
+test ! -e traced
+rm filter_failed
 touch no_addr
 refused
 test ! -e traced
@@ -96,10 +130,13 @@ echo 0 > handshake
 refused
 test -f rotated
 test "$(cat run/warp-state)" = handshake
+grep -Fq -- '-d 162.159.192.1/32 --dport 2408 -j RETURN' allowed
+test "$(wc -l < allowed)" -eq 1
 rm rotated
 echo "$(($(date +%s) - 181))" > handshake
 refused
 test -f rotated
+grep -Fq -- '-d 162.159.193.1/32 --dport 2408 -j RETURN' allowed
 rm rotated
 date +%s > handshake
 echo warp=off > trace
@@ -142,6 +179,7 @@ test ! -e up
 echo warp=on > trace
 sh tunnel.sh check
 sh tunnel.sh down
+test ! -e allowed
 test ! -e up
 test ! -f run/warp-ready
 echo 1 > disabled

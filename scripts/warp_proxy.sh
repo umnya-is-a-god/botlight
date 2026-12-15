@@ -1,14 +1,19 @@
 #!/bin/sh
-# The SOCKS process has its own uid. Only replies to SOCKS clients may
-# bypass the tunnel, including while wg-quick removes routes or the device.
+# The SOCKS uid may only send client replies and WireGuard's encrypted
+# transport outside the tunnel, even while wg-quick removes the device.
 set -eu
 umask 022
 port=${SOCKS_PORT:-1080}
 case "$port" in ''|*[!0-9]*) exit 1 ;; esac
 uid=$(id -u nobody)
 [ "$uid" -gt 0 ]
+# Rule 1 is reserved for the current peer. warp_tunnel.sh replaces it
+# atomically. The last rule always rejects any other off-tunnel traffic.
+iptables -N WARP_STRICT 2>/dev/null || iptables -F WARP_STRICT
+iptables -A WARP_STRICT -p udp -j REJECT
+iptables -A WARP_STRICT -j REJECT
 # Before the general loopback and ESTABLISHED rules in start_wp.sh.
-iptables -I OUTPUT 1 -m owner --uid-owner "$uid" ! -o wgcf-profile -j REJECT
+iptables -I OUTPUT 1 -m owner --uid-owner "$uid" ! -o wgcf-profile -j WARP_STRICT
 iptables -I OUTPUT 1 -p tcp --sport "$port" -m conntrack --ctstate ESTABLISHED --ctdir REPLY -j ACCEPT
 if [ -e /proc/net/if_inet6 ]; then
     ip6tables -I OUTPUT 1 -m owner --uid-owner "$uid" -j DROP
