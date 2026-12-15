@@ -32,9 +32,9 @@ check() {
     shift
     if "$@"; then echo "ok   $what"; else echo "FAIL $what"; failed=$((failed + 1)); fi
 }
-# shellcheck disable=SC2317 # called through check
+# shellcheck disable=SC2317,SC2329 # called through check
 called() { grep -qx -- "docker $1" "$tmp/calls"; }
-# shellcheck disable=SC2317
+# shellcheck disable=SC2317,SC2329
 not_called() { ! called "$1"; }
 images() { : > "$tmp/calls"; (cd "$tmp" && PATH="$tmp/bin:$PATH" IMAGE_TAG=dev bash scripts/images.sh "$@" > /dev/null 2>&1); }
 

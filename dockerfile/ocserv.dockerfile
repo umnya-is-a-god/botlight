@@ -4,8 +4,9 @@ FROM $image
 LABEL org.botlight.project=vpnbot
 # ocserv builds with meson since 1.4; release tarball pinned and checked
 # against the sha512 from the Alpine aports recipe (testing/ocserv)
-ARG ocserv_version=1.6.0
-ARG ocserv_sha512=512d882b025d157023d0d658a19fbc5f9ecbee9949cd43f3e785e694c97c8c21200a396a64b8990bd9d332e713bfd85e4b2935969755280864b5bc73520f740c
+ARG ocserv_version=1.6.1
+ARG ocserv_sha512=1dafe01f18159b890e8dd5f24a5d3637702c26457eca3900e71ae391f665976b63cee60c6141dabcfc3b5f7991c600ce7b769b2a897bb2ad207c6e8e70c8e774
+COPY dockerfile/ocserv-redirect.patch /tmp/ocserv-redirect.patch
 # security updates of the base image's packages (ca-certificates, openssl, ...)
 # on every build, not only what the base image was pulled with
 # The headers (-dev) are for the build only: the image keeps the libraries
@@ -19,6 +20,7 @@ RUN apk upgrade --no-cache \
     build-base \
     linux-headers \
     meson \
+    patch \
     gperf \
     protobuf-c-compiler \
     xz \
@@ -40,9 +42,11 @@ RUN apk upgrade --no-cache \
     && echo "${ocserv_sha512}  ocserv-${ocserv_version}.tar.xz" | sha512sum -c - \
     && tar -xf ocserv-${ocserv_version}.tar.xz \
     && cd ocserv-${ocserv_version} \
+    && patch -p1 --fuzz=0 < /tmp/ocserv-redirect.patch \
     && meson setup build --prefix=/usr --buildtype=release \
     && ninja -C build \
     && ninja -C build install \
+    && echo "${ocserv_version}+botlight.1" > /etc/botlight-version \
     && cd / \
     && rm -rf /tmp/ocserv-* \
     && apk add --no-cache --virtual .ocserv-run $(scanelf --needed --nobanner --format '%n#p' /usr/sbin/ocserv* /usr/bin/occtl /usr/bin/ocpasswd \

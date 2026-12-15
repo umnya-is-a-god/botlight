@@ -1,0 +1,177 @@
+<?php
+
+trait BotExits
+{
+    protected function validExitName(string $name): bool
+    {
+        return (bool) preg_match('/^[A-Za-z][A-Za-z0-9_-]{0,11}$/D', $name);
+    }
+
+    private function isExitNodeTag(string $tag): bool
+    {
+        return str_starts_with($tag, 'node-') && $this->validExitName(substr($tag, 5));
+    }
+
+    // One source of truth on the main server: the root-only Xray config.
+    // The bot only uses aliases in callbacks, route preferences and backups.
+    public function exitNodes(array $xr): array
+    {
+        $nodes = [];
+        foreach ($xr['outbounds'] ?? [] as $out) {
+            if ($this->isExitNodeTag($out['tag'] ?? '')
+                && in_array($out['protocol'] ?? '', ['vless', 'wireguard'], true) && !empty($out['settings'])) {
+                $nodes[$out['tag']] = $out;
+            }
+        }
+        return $nodes;
+    }
+
+    public function withoutExitNodes(array $xr): array
+    {
+        $xr['outbounds'] = array_values(array_filter($xr['outbounds'] ?? [],
+            fn($out) => !str_starts_with($out['tag'] ?? '', 'node-')));
+        foreach ($xr['routing']['rules'] ?? [] as $i => $rule) {
+            if (str_starts_with($rule['outboundTag'] ?? '', 'node-')) {
+                $xr['routing']['rules'][$i]['outboundTag'] = 'block';
+            }
+        }
+        return $xr;
+    }
+
+    // Before the unified menu, "rules" meant WARP for the old list and
+    // direct for everything else. An explicit assignment always wins.
+    private function migrateExitRules(array $xr, array $pac): array
+    {
+        $mode = $xr['exitDefault'] ?? match ($pac['warp_mode'] ?? 'rules') {
+            'rules' => 'rules', 'all' => 'warp', 'direct' => 'direct', default => 'block',
+        };
+        $xr['exitDefault'] = $mode === 'rules' ? 'direct' : $mode;
+        $import = [];
+        foreach ($pac['warplist'] ?? [] as $raw => $enabled) {
+            $dest = $this->exitDestination((string) $raw);
+            if ($dest === '' || isset($xr['exitRules'][$dest])) {
+                continue;
+            }
+            // Multiple spellings of a network can represent one destination.
+            $import[$dest] = !empty($import[$dest]) || ($mode === 'rules' && $enabled);
+        }
+        foreach ($import as $dest => $enabled) {
+            $xr['exitRules'][$dest] = 'warp';
+            if (!$enabled) {
+                $xr['exitRulesOff'][$dest] = true;
+            }
+        }
+        return $xr;
+    }
+
+    private function activeExitRules(array $xr): array
+    {
+        return array_diff_key($xr['exitRules'] ?? [], $xr['exitRulesOff'] ?? []);
+    }
+
+    public function userExit(array $client): string
+    {
+        return $client['serverExit'] ?? (!empty($client['warpExit']) ? 'warp' : 'inherit');
+    }
+
+    public function exitDestination(string $input): string
+    {
+        $input = strtolower(trim($input));
+        if ($this->validIpOrCidr($input)) {
+            [$address, $prefix] = array_pad(explode('/', $input, 2), 2, null);
+            $packed = inet_pton($address);
+            $bits = strlen($packed) * 8;
+            $prefix = $prefix === null ? $bits : (int) $prefix;
+            for ($i = $prefix; $i < $bits; $i++) {
+                $j = intdiv($i, 8);
+                $packed[$j] = chr(ord($packed[$j]) & ~(128 >> ($i % 8)));
+            }
+            return inet_ntop($packed) . ($prefix === $bits ? '' : "/$prefix");
+        }
+        if (!str_contains($input, '.') || preg_match('/^[0-9.]+$/', $input)) {
+            return '';
+        }
+        $host = rtrim($input, '.');
+        if (function_exists('idn_to_ascii')) {
+            $host = idn_to_ascii($host);
+        }
+        return $host && $this->validHost($host) ? $host : '';
+    }
+
+    // Xray uses the first match. Never omit an assigned route or point it
+    // at freedom when its profile is absent (e.g. after a remote restore).
+    private function serverRouting(array $xr, array $pac, array $private): array
+    {
+        $xr = $this->migrateExitRules($xr, $pac);
+        $nodes = $this->exitNodes($xr);
+        $default = $xr['exitDefault'];
+        $target = static fn($tag) => isset($nodes[$tag]) || in_array($tag, ['direct', 'warp'], true) ? $tag : 'block';
+        $xr['outbounds'] = [
+            ['protocol' => 'freedom', 'tag' => 'direct'],
+            ['protocol' => 'blackhole', 'tag' => 'block'],
+            ['protocol' => 'socks', 'tag' => 'warp', 'settings' => [
+                'servers' => [['address' => '10.10.0.13', 'port' => 1080]],
+            ]],
+            ...array_values($nodes),
+        ];
+        $rules = [
+            ['type' => 'field', 'inboundTag' => ['api'], 'outboundTag' => 'api'],
+            $private,
+        ];
+        $blocked = array_map('strval', array_keys(array_filter($pac['blocklist'] ?? [])));
+        $ips = array_values(array_filter($blocked, [$this, 'validIpOrCidr']));
+        foreach (['domain' => array_values(array_diff($blocked, $ips)), 'ip' => $ips] as $field => $list) {
+            if ($list) {
+                $rules[] = ['type' => 'field', 'outboundTag' => 'block', $field => $list];
+            }
+        }
+
+        $domains = $networks = [];
+        foreach ($this->activeExitRules($xr) as $value => $tag) {
+            if ($this->validIpOrCidr($value)) {
+                $networks[$value] = $tag;
+            } elseif ($this->validHost($value)) {
+                $domains[$value] = $tag;
+            } else {
+                throw new InvalidArgumentException('Invalid route destination');
+            }
+        }
+        // Longest domain suffix and longest network prefix first.
+        uksort($domains, fn($a, $b) => strlen($b) <=> strlen($a));
+        $bits = fn($s) => (int) (explode('/', $s)[1] ?? (str_contains($s, ':') ? 128 : 32));
+        uksort($networks, fn($a, $b) => $bits($b) <=> $bits($a));
+        foreach ($domains as $host => $tag) {
+            $rules[] = ['type' => 'field', 'domain' => ["domain:$host"], 'outboundTag' => $target($tag)];
+        }
+        foreach ($networks as $net => $tag) {
+            $rules[] = ['type' => 'field', 'ip' => [$net], 'outboundTag' => $target($tag)];
+        }
+        $users = [];
+        foreach ($xr['inbounds'][0]['settings']['clients'] as $client) {
+            $tag = $this->userExit($client);
+            if ($tag === 'inherit' || !empty($client['off'])) {
+                continue;
+            }
+            if ((string) ($client['email'] ?? '') === '') {
+                throw new InvalidArgumentException('A personal exit needs an Xray user name');
+            }
+            $users[$target($tag)][] = (string) $client['email'];
+        }
+        foreach ($users as $tag => $names) {
+            $rules[] = ['type' => 'field', 'ruleTag' => "user-$tag", 'user' => $names, 'outboundTag' => $tag];
+        }
+        if ($default !== 'direct') {
+            $rules[] = ['type' => 'field', 'network' => 'tcp,udp', 'outboundTag' => $target($default)];
+        }
+        // With a catch-all, IPIfNonMatch would never try subnet matches for a hostname.
+        $xr['routing']['domainStrategy'] = ($networks || $ips) ? 'IPOnDemand' : 'IPIfNonMatch';
+        $xr['routing']['rules'] = $rules;
+        return $xr;
+    }
+
+    public function exitInUse(array $xr, string $tag): bool
+    {
+        return ($xr['exitDefault'] ?? '') === $tag || in_array($tag, $xr['exitRules'] ?? [], true)
+            || in_array($tag, array_column($xr['inbounds'][0]['settings']['clients'], 'serverExit'), true);
+    }
+}

@@ -11,151 +11,298 @@ trait BotWarp
     {
         $key = $this->secret('warp');
         if (is_dir('/etc/warp')) {
+            $this->syncWarpPower();
             bot_write('/etc/warp/license_key', preg_match('~^[A-Za-z0-9-]{1,64}$~D', $key) ? "$key\n" : '');
+        }
+    }
+
+    protected function warpPowerFile(): string
+    {
+        return '/etc/warp/disabled';
+    }
+
+    private function warpDisabled(): bool
+    {
+        return !empty($this->getPacConf()['warpoff']);
+    }
+
+    // Only the switch crosses into wp. Never mount pac.json there.
+    private function syncWarpPower(): void
+    {
+        bot_write($this->warpPowerFile(), $this->warpDisabled() ? "1\n" : '');
+    }
+
+    private ?array $warpStarting = null;
+
+    public function warpPower(string $action): void
+    {
+        if (!$this->mainAdminOnly()) {
+            return;
+        }
+        $this->reapWarpWorker();
+        if (is_resource($this->warpWorker)) {
+            $this->warp($this->i18n('warp busy'));
+            return;
+        }
+        $disable = $action === 'stop';
+        if ($disable !== $this->warpDisabled()) {
+            try {
+                bot_lock($this->pac, function () use ($disable) {
+                    $previous = $conf = $this->getPacConf();
+                    if ($disable) {
+                        $conf['warpoff'] = 1;
+                    } else {
+                        unset($conf['warpoff']);
+                    }
+                    $this->setPacConf($conf);
+                    try {
+                        $this->syncWarpPower();
+                    } catch (Throwable $e) {
+                        $this->setPacConf($previous);
+                        throw $e;
+                    }
+                });
+            } catch (Throwable $e) {
+                $this->warp($this->i18n('warp power failed'));
+                return;
+            }
+            // Never reuse an earlier green status after a stop/start.
+            $reason = $disable ? 'disabled' : 'starting';
+            bot_write($this->warpCacheFile(), "off\n\n\n$reason\n");
+            $this->warpStarting = $disable ? null : $this->input;
+        }
+        $this->warp();
+    }
+
+    // Refresh only the original menu, once cron has verified the proxy.
+    public function refreshWarpStart(): void
+    {
+        if ($this->warpStarting && $this->cachedWarp()[3] !== 'starting') {
+            $this->input = $this->warpStarting;
+            $this->warpStarting = null;
+            $this->warp();
         }
     }
 
     public function warpPlus()
     {
+        if ($this->warpDisabled()) {
+            $this->warp();
+            return;
+        }
         $this->prompt($this->i18n('prompt warp'), $this->i18n('enter key'), 'addWarpPlus');
     }
 
-    /**
-     * New WARP account, profile and keys (wgcf register / generate), with
-     * the WARP+ license key if given ("+": the current key, "-": none). It
-     * is all made in /etc/warp/new first: only when everything worked does
-     * it replace the running profile, and if WireGuard does not come up
-     * with it, the previous profile goes back. The tunnel is down while
-     * wgcf talks to Cloudflare's API: through a tunnel that does not work
-     * the API does not answer either. The account file and the profile
-     * never go into the chat.
-     */
-    public function addWarpPlus($key)
+    // Keep polling while Cloudflare registers the new profile. Pass a key
+    // through stdin only, never on a command line or in a job file.
+    private $warpWorker = null;
+
+    public function reapWarpWorker(): void
     {
-        $chat = $this->input['chat'];
-        $log  = '';
-        $key  = trim((string) $key);
-        if ($key === '+') {
-            // re-registration with the current key
-            $key = $this->secret('warp');
-        } elseif ($key === '-') {
-            $key = '';
+        if (is_resource($this->warpWorker) && !proc_get_status($this->warpWorker)['running']) {
+            proc_close($this->warpWorker);
+            $this->warpWorker = null;
         }
-        // checked before anything starts: the key goes into a sed
-        // expression, WARP+ keys are letters, digits and dashes
-        if ($key !== '' && !preg_match('~^[A-Za-z0-9-]{1,64}$~D', $key)) {
-            $this->send($chat, 'wrong license key');
-            return $this->warp();
-        }
-
-        // the steps in one message, edited as they go (not a draft:
-        // Telegram for Android crashed on those)
-        $msg  = 0;
-        $show = function ($text) use ($chat, &$msg) {
-            if ($msg) {
-                $this->update($chat, $msg, $text);
-            } else {
-                $msg = (int) ($this->send($chat, $text)['result']['message_id'] ?? 0);
-            }
-        };
-        // a step in the wp container: the error (exit code, stderr) is shown, not the output
-        $step = function ($label, $cmd) use (&$log, $show) {
-            $log .= "$label...";
-            $show($log);
-            $r  = $this->sshRun($cmd, 'wp');
-            $ok = $r['rc'] === 0;
-            $log .= $ok ? " ok\n" : "\n" . htmlspecialchars(trim($r['err']) ?: ($r['rc'] === null ? 'no connection to wp' : "exit code {$r['rc']}")) . "\n";
-            $show($log);
-            return $ok;
-        };
-        $up = 'out=$(wg-quick up /etc/warp/wgcf-profile.conf 2>&1); ec=$?; [ "$ec" -ne 0 ] && printf "%s" "$out" | grep -v "skip sysctl" >&2; exit $ec';
-        $fail = function () use (&$log, $step, $show, $up) {
-            $this->ssh('rm -rf /etc/warp/new', 'wp');
-            if ($step('starting warp with the previous profile', 'ip link show wgcf-profile > /dev/null 2>&1 || [ ! -f /etc/warp/wgcf-profile.conf ] || { ' . $up . '; }')) {
-                $show($log . "\nnothing changed: WARP runs with the previous profile");
-            }
-        };
-
-        $d = '/etc/warp/new';
-        // wgcf goes to the API directly; clients going out through WARP wait meanwhile
-        if (!$step('stopping warp (clients through it wait)', 'wg-quick down /etc/warp/wgcf-profile.conf > /dev/null 2>&1; ! ip link show wgcf-profile > /dev/null 2>&1')) {
-            return $fail();
-        }
-        if (!$step('registering a new WARP account', "rm -rf $d && mkdir -p $d && cd $d && wgcf register --accept-tos > /dev/null")) {
-            return $fail();
-        }
-        if ($key !== '' && !$step('applying the license key', "cd $d && sed -i 's/^license_key.*/license_key = \"$key\"/' wgcf-account.toml && wgcf update > /dev/null")) {
-            return $fail();
-        }
-        // IPv4 only, no DNS line (scripts/warp_profile.sh, also used by start_wp.sh)
-        if (!$step('generating the profile', "cd $d && wgcf generate > /dev/null && sh /scripts/warp_profile.sh wgcf-profile.conf")) {
-            return $fail();
-        }
-        // up is not enough: Cloudflare must see the traffic come through WARP
-        $works = 'for i in 1 2 3 4 5; do wgcf trace 2>/dev/null | grep -qE "^warp=(on|plus)$" && exit 0; sleep 2; done; echo "WARP does not answer through the new profile" >&2; exit 1';
-        // the previous profile stays in old/ until the new one is up
-        // (start_wp.sh goes back to it if the container restarts meanwhile)
-        if (!$step('switching to the new profile', 'cd /etc/warp && wg-quick down /etc/warp/wgcf-profile.conf > /dev/null 2>&1; rm -rf old && mkdir old && { [ ! -f wgcf-profile.conf ] || cp -p wgcf-account.toml wgcf-profile.conf old/; } && mv new/wgcf-account.toml new/wgcf-profile.conf . && rmdir new')
-            || !$step('starting warp', $up)
-            || !$step('checking warp', $works)) {
-            // the new profile does not work here: the previous one back
-            if ($step('back to the previous profile', 'cd /etc/warp && wg-quick down /etc/warp/wgcf-profile.conf > /dev/null 2>&1; rm -rf new; [ ! -f old/wgcf-profile.conf ] || cp -p old/wgcf-account.toml old/wgcf-profile.conf . ; ' . $up)) {
-                $this->ssh('rm -rf /etc/warp/old', 'wp');
-            }
-            return $this->warp();
-        }
-        $this->ssh('rm -rf /etc/warp/old', 'wp');
-        $this->setSecret('warp', $key !== '' ? $key : null);
-        $this->writeWarpKey();
-        $this->syncWarpProfile();
-        // the menu shows the new account's exit, not the cached one
-        $this->checkWarpStatus(true);
-
-        // all went well: the steps are not needed any more
-        if ($msg) {
-            $this->delete($chat, $msg);
-        }
-
-        $this->warp();
     }
 
-    /**
-     * The WARP check goes through the tunnel and takes seconds, so the cron
-     * loop (service container) runs it once a minute and keeps the answer
-     * in a file (status, then the exit: address · country (data centre));
-     * the menus only read it. One failed check is not enough for off: a
-     * request through WARP now and then takes longer than the timeout.
-     */
-    public function checkWarpStatus($force = false)
+    public function addWarpPlus(#[SensitiveParameter] $key): void
     {
-        if ($force || empty($this->time_warp_status) || time() - $this->time_warp_status > 60) {
-            $this->time_warp_status = time();
-            $f     = '/logs/.warp_status';
-            $trace = $this->warpTrace();
-            $st    = $this->warpStatus($trace);
-            if ($st === 'off' && !$force && ++$this->warp_fails < 2 && is_file($f)) {
-                // the previous answer stays, still fresh for cachedWarpStatus()
-                @touch($f);
+        if ($this->warpDisabled()) {
+            $this->warp();
+            return;
+        }
+        $key = trim((string) $key);
+        if ($key !== '+' && $key !== '-' && !preg_match('~^[A-Za-z0-9-]{1,64}$~D', $key)) {
+            $this->warp('wrong license key');
+            return;
+        }
+        $this->reapWarpWorker();
+        if (is_resource($this->warpWorker)) {
+            $this->warp($this->i18n('warp busy'));
+            return;
+        }
+        $this->warpWorker = proc_open([PHP_BINARY, __DIR__ . '/../task.php', 'warp',
+            (string) (int) $this->input['chat'], (string) (int) $this->input['message_id']], [
+                0 => ['pipe', 'r'], 1 => ['file', '/dev/null', 'w'], 2 => ['file', '/dev/null', 'w'],
+            ], $pipes);
+        if (!is_resource($this->warpWorker)) {
+            $this->warp($this->i18n('warp failed'));
+            return;
+        }
+        fwrite($pipes[0], $key . "\n");
+        fclose($pipes[0]);
+    }
+
+    // Edit the original message throughout. Failure and rollback return
+    // to the same keyboard, with only a short result above the buttons.
+    public function registerWarp(#[SensitiveParameter] string $key): void
+    {
+        if ($this->warpDisabled()) {
+            $this->warp();
+            return;
+        }
+        $key = $key === '+' ? $this->secret('warp') : ($key === '-' ? '' : $key);
+        if ($key !== '' && !preg_match('~^[A-Za-z0-9-]{1,64}$~D', $key)) {
+            $this->warp('wrong license key');
+            return;
+        }
+        $progress = function (string $stage) {
+            $this->update($this->input['chat'], $this->input['message_id'], "WARP · " . $this->i18n("warp $stage") . '…');
+        };
+        $step = fn($cmd) => $this->sshRun($cmd, 'wp')['rc'] === 0;
+        $up = 'sh /scripts/warp_tunnel.sh connect';
+        $down = 'sh /scripts/warp_tunnel.sh down';
+        $result = ['warp failed'];
+        $restore = false;
+        $switched = false;
+        try {
+            $progress('register');
+            $restore = true;
+            if (!$step($down)
+                || !$step('cd /etc/warp && rm -rf new && mkdir -m 700 new && cd new && timeout -k 3 35 wgcf register --accept-tos >/dev/null 2>&1')) {
                 return;
             }
-            $this->warp_fails = 0;
-            $exit = $st === 'off' ? '' : ($trace['ip'] ?? '?') . ' · ' . ($trace['loc'] ?? '?') . ' (' . ($trace['colo'] ?? '?') . ')';
-            file_put_contents("$f.tmp", "$st\n$exit\n");
-            rename("$f.tmp", $f);
+            if ($key !== '') {
+                // Both wgcf 2.2 and 2.3 read the license from the account.
+                // Keep it out of the SSH command and process list.
+                $file = '/etc/warp/new/wgcf-account.toml';
+                $toml = preg_replace('/^\h*license_key\h*=.*$/m', '', bot_read($file));
+                bot_write($file, rtrim($toml) . "\nlicense_key = \"$key\"\n", lock: false);
+                if (!$step('cd /etc/warp/new && timeout -k 3 35 wgcf update >/dev/null 2>&1')) {
+                    return;
+                }
+            }
+            if (!$step('cd /etc/warp/new && timeout -k 3 15 wgcf generate >/dev/null 2>&1 && sh /scripts/warp_profile.sh wgcf-profile.conf')) {
+                return;
+            }
+            $progress('switch');
+            if (!$step('cd /etc/warp && rm -rf old && mkdir -m 700 old && { [ ! -f wgcf-profile.conf ] || cp -p wgcf-account.toml wgcf-profile.conf old/; }')) {
+                return;
+            }
+            $switched = true;
+            if (!$step('cd /etc/warp && mv new/wgcf-account.toml new/wgcf-profile.conf . && rmdir new')
+                || !$step($up)) {
+                return;
+            }
+            $progress('probe');
+            // The tunnel and its SOCKS listener are separate checks. Allow
+            // one retry for the socket that has just started accepting.
+            $this->checkWarpStatus(true);
+            if ($this->cachedWarpStatus() === 'off') {
+                $this->checkWarpStatus(true);
+                if ($this->cachedWarpStatus() === 'off') {
+                    $result = ['warp socks failed'];
+                    return;
+                }
+            }
+            $restore = false;
+            $this->setSecret('warp', $key !== '' ? $key : null);
+            $this->writeWarpKey();
+            $step('rm -rf /etc/warp/old');
+            $result = [];
+        } finally {
+            if ($restore) {
+                $step('rm -rf /etc/warp/new');
+                if ($switched) {
+                    $restored = $step('cd /etc/warp && test -s old/wgcf-profile.conf && test -s old/wgcf-account.toml')
+                        && $step($down)
+                        && $step('cd /etc/warp && cp -p old/wgcf-account.toml old/wgcf-profile.conf .')
+                        && $step($up);
+                    if ($restored) {
+                        $step('rm -rf /etc/warp/old');
+                    }
+                } else {
+                    $restored = $step($up);
+                }
+                if ($restored) {
+                    $result[] = 'warp restored';
+                } else {
+                    $result[] = 'warp rollback failed';
+                }
+                $this->checkWarpStatus(true);
+            }
+            $this->warp(implode(' ', array_map([$this, 'i18n'], $result)));
         }
     }
 
-    // [status, exit]; no answer for 3 minutes (cron stopped): treat as off
+    protected function warpCacheFile(): string
+    {
+        return '/logs/.warp_status';
+    }
+
+    // Only the active peer endpoint is returned, never WireGuard keys or the profile.
+    public function warpEndpoint(): string
+    {
+        $endpoint = trim((string) $this->ssh("wg show all endpoints | awk 'NR == 1 {print \$3}'", 'wp'));
+        if (preg_match('/^([0-9.]+):([0-9]{1,5})$/D', $endpoint, $m)
+            && filter_var($m[1], FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) && $m[2] > 0 && $m[2] <= 65535) {
+            return $endpoint;
+        }
+        return '';
+    }
+
+    public function checkWarpStatus($force = false)
+    {
+        if ($this->warpDisabled()) {
+            return;
+        }
+        // Give the supervisor a moment to bring the interface back first.
+        $starting = $this->cachedWarp()[3] === 'starting';
+        if (!$force && ($starting ? time() - filemtime($this->warpCacheFile()) < 4 : time() - (int) $this->time_warp_status <= 60)) {
+            return;
+        }
+        $this->time_warp_status = time();
+        $f = $this->warpCacheFile();
+        $trace = $this->warpTrace();
+        $st = $this->warpStatus($trace);
+        // Ignore one transient error. A confirmed non-WARP exit is never healthy.
+        if ($st === 'off' && !isset($trace['warp']) && !$force && ++$this->warp_fails < 2 && $this->cachedWarpStatus() !== 'off') {
+            return;
+        }
+        $this->warp_fails = 0;
+        $reason = '';
+        $exit = '';
+        if ($st !== 'off') {
+            $ip = filter_var($trace['ip'] ?? '', FILTER_VALIDATE_IP) ?: '?';
+            $loc = preg_match('/^[A-Z]{2}$/D', $trace['loc'] ?? '') ? $trace['loc'] : '?';
+            $colo = preg_match('/^[A-Z]{3}$/D', $trace['colo'] ?? '') ? $trace['colo'] : '?';
+            $exit = "$ip · $loc ($colo)";
+        } elseif (isset($trace['warp'])) {
+            $reason = 'inactive';
+        } elseif (in_array($trace['errno'] ?? 0, [5, 7], true)) {
+            $state = trim((string) $this->ssh('cat /run/warp-state 2>/dev/null', 'wp'));
+            $reason = in_array($state, ['profile', 'route', 'handshake', 'dns', 'egress'], true) ? $state : 'proxy';
+        } else {
+            // An IP-only success does not prove that domain traffic works.
+            $ipTrace = $this->warpTrace('1.1.1.1');
+            $reason = $this->warpStatus($ipTrace) !== 'off' ? 'domain' : 'trace';
+        }
+        $endpoint = $this->warpEndpoint();
+        $details = '';
+        if ($st === 'off' && isset($ipTrace)) {
+            // Fixed numeric diagnostics only. A curl error string or a
+            // trace body may include private endpoints or an unmasked IP.
+            $code = static fn($t) => 'cURL ' . (int) ($t['errno'] ?? 0) . ' / HTTP ' . (int) ($t['http'] ?? 0);
+            $details = 'DNS: ' . $code($trace) . ' · IP: ' . $code($ipTrace);
+        }
+        bot_write($f, "$st\n$exit\n$endpoint\n$reason\n" . ($details ? "$details\n" : ''));
+    }
+
+    // Read older two-line caches too. Do not retain stale successes.
     public function cachedWarp(): array
     {
-        $f = '/logs/.warp_status';
+        if ($this->warpDisabled()) {
+            return ['off', '', '', 'disabled'];
+        }
+        $f = $this->warpCacheFile();
+        clearstatcache(true, $f);
         if (is_file($f) && time() - filemtime($f) < 180) {
-            $l = explode("\n", (string) file_get_contents($f));
-            if (preg_match('~^\w+$~', trim($l[0]))) {
-                return [trim($l[0]), trim($l[1] ?? '')];
+            $lines = file($f, FILE_IGNORE_NEW_LINES);
+            if (in_array($lines[0] ?? '', ['on', 'plus', 'off'], true)) {
+                return array_pad($lines, 4, '');
             }
         }
-        return ['off', ''];
+        return ['off', '', '', 'stale'];
     }
 
     public function cachedWarpStatus()
@@ -163,24 +310,32 @@ trait BotWarp
         return $this->cachedWarp()[0];
     }
 
-    // on, plus (WARP+) or off, from warpTrace() (made now if not given)
     public function warpStatus(?array $trace = null)
     {
         $trace ??= $this->warpTrace();
-        return preg_match('~^\w+$~', $trace['warp'] ?? '') ? $trace['warp'] : 'off';
+        return in_array($trace['warp'] ?? '', ['on', 'plus'], true) ? $trace['warp'] : 'off';
     }
 
-    /**
-     * Cloudflare's trace (key => value: warp, ip, loc, colo, ...) through
-     * the WARP socks proxy, like Xray's warp outbound (the name is resolved
-     * by microsocks); a request through WARP can take a few seconds.
-     * 1.1.1.1 does not work here: HTTP redirects, HTTPS hangs
-     */
-    public function warpTrace(): array
+    // Same SOCKS listener as Xray, including remote DNS. Never bypass it
+    // through NO_PROXY. Neither SSH to xr nor a curl executable is required.
+    public function warpTrace(string $host = 'cloudflare.com'): array
     {
-        $st = $this->ssh('curl -s -m 8 -x socks5h://wp:1080 https://cloudflare.com/cdn-cgi/trace', 'xr');
-        preg_match_all('~^(\w+)=(.*)$~m', (string) $st, $m);
-        return array_combine($m[1], array_map('trim', $m[2]));
+        $ch = curl_init("https://$host/cdn-cgi/trace");
+        curl_setopt_array($ch, [
+            CURLOPT_PROXY => 'socks5h://10.10.0.13:1080',
+            CURLOPT_NOPROXY => '',
+            CURLOPT_IPRESOLVE => CURL_IPRESOLVE_V4,
+            CURLOPT_CONNECTTIMEOUT => 5,
+            CURLOPT_TIMEOUT => 8,
+            CURLOPT_RETURNTRANSFER => true,
+        ]);
+        $body = curl_exec($ch);
+        $http = curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
+        if (!is_string($body) || $http !== 200) {
+            return ['errno' => curl_errno($ch), 'http' => $http];
+        }
+        preg_match_all('~^(warp|ip|loc|colo)=(.*)$~m', $body, $m);
+        return array_combine($m[1], array_map('trim', $m[2])) + ['http' => $http];
     }
 
     /**
@@ -188,25 +343,49 @@ trait BotWarp
      * access token) and the WireGuard profile never go into the chat: the
      * key and the profile are in the Mini App (secrets).
      */
-    public function warp()
+    public function warp(string $notice = '')
     {
         $this->syncWarpProfile();
         $text[] = $this->i18n('Menu') . ' -> ' . $this->i18n('warp');
         // from the cron check (checkWarpStatus): a check now takes seconds
-        [$st, $exit] = $this->cachedWarp();
-        $text[] = 'status: ' . ($st === 'off' ? $this->i18n('off') . ' off' : $this->i18n('on') . ' ' . ($st === 'plus' ? 'WARP+' : 'on'));
+        $cached = $this->cachedWarp();
+        [$st, $exit, $endpoint, $reason] = $cached;
+        $text[] = 'status: ' . ($reason === 'starting' ? '⏳' : ($st === 'off'
+            ? $this->i18n('off') . ' off'
+            : $this->i18n('on') . ' ' . ($st === 'plus' ? 'WARP+' : 'on')));
+        $disabled = $reason === 'disabled';
+        if (!$disabled) {
+            $text[] = 'endpoint: ' . ($endpoint !== '' ? htmlspecialchars($endpoint) : '—');
+        }
+        if ($st === 'off' && in_array($reason, ['disabled', 'starting', 'stale', 'inactive', 'proxy', 'domain', 'trace', 'profile', 'route', 'handshake', 'dns', 'egress'], true)) {
+            $text[] = $this->i18n("warp $reason");
+            if (!empty($cached[4])) {
+                $text[] = '<code>' . htmlspecialchars($cached[4]) . '</code>';
+            }
+        }
         if ($st !== 'off' && $exit !== '') {
             // where the traffic leaves WARP: address, country, Cloudflare data centre
             $text[] = 'exit: ' . htmlspecialchars($exit);
         }
+        if ($notice !== '') {
+            $text[] = htmlspecialchars($notice);
+        }
         $text[] = 'warp+ key: ' . ($this->secret('warp') !== '' ? $this->mask($this->secret('warp')) : $this->i18n('off'));
-        $data[] = [
-            [
-                'text'          => $this->i18n('warp+ / re-registration'),
-                'callback_data' => "/warpPlus",
-            ],
-            $this->secretsButton('warp'),
-        ];
+        if ($this->isMainAdmin()) {
+            $data[] = [[
+                'text' => 'WARP ' . $this->i18n($disabled ? 'off' : 'on'),
+                'callback_data' => $disabled ? '/warpPower start' : '/warpPower stop',
+            ]];
+        }
+        if ($disabled) {
+            $data[] = [$this->secretsButton('warp')];
+        } else {
+            $data[] = [
+                ['text' => $this->i18n('warp+ / re-registration'), 'callback_data' => '/warpPlus'],
+                $this->secretsButton('warp'),
+            ];
+            $data[] = [['text' => $this->i18n('warp check'), 'callback_data' => '/warpCheck']];
+        }
         $data[] = [
             [
                 'text'          => $this->i18n('back'),

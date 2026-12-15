@@ -33,8 +33,7 @@ trait BotMenu
 
     /**
      * Published ports the admin switched on (AdGuard DoT 853, dnstt 53/udp).
-     * Only these flags are written from here; the host builds the compose
-     * file from them (scripts/ports.sh), so the bot never writes Docker config.
+     * The host saves these flags after checking the new bindings.
      */
     public function portSwitches(): array
     {
@@ -60,13 +59,23 @@ trait BotMenu
         return $r;
     }
 
-    // the services as the main menu shows them (SSH to each, AdGuard over HTTP)
+    private function listening(string $service): bool
+    {
+        $socket = @fsockopen($service, 443, $errno, $error, 1);
+        if (!$socket) {
+            return false;
+        }
+        fclose($socket);
+        return true;
+    }
+
     public function serviceStatus(): array
     {
         return [
             'time'    => time(),
-            'xray'    => (bool) $this->ssh('pgrep xray', 'xr'),
-            'ocserv'  => (bool) $this->ssh('pgrep ocserv', 'oc'),
+            'metrics' => $this->metricsEnabled() ? $this->serverMetrics() : null,
+            'xray'    => $this->listening('xr'),
+            'ocserv'  => !$this->ocDisabled() && $this->listening('oc'),
             'adguard' => $this->adguardUp(),
             'dnstt'   => (bool) $this->ssh('pgrep dnstt', 'dnstt'),
         ];
@@ -96,7 +105,7 @@ trait BotMenu
         $domain = ($conf['domain'] ?? null) ?: $this->ip;
         $hash   = $this->getHashBot();
         if ($type == false) {
-            ['behind' => $update, 'branch' => $branch] = $this->gitState();
+            $update = $this->gitState()['behind'];
             // what the cron loop saw a moment ago; looked at now only when
             // the loop is not running
             $st     = $this->cachedStatus();
@@ -108,38 +117,47 @@ trait BotMenu
                 $backup = $this->backupSchedule($conf['backup']) ? "{$b[0]} start / {$b[1]} period" : htmlspecialchars($conf['backup']) . ' - wrong format';
             }
             $cron   = $this->dontshowcron ? '' : $this->i18n($cronOn ? 'on' : 'off') . ' cron';
-            $main[] = 'v' . getenv('VER') . " $branch" . ($update ? ' (have updates)' : '');
+            $main = [];
 
-            if (!empty($conf['domain'])) {
-                $main[] = '';
-                if (!empty($conf['domain'])) {
-                    $main[] = "<blockquote>";
-                    array_push($main, ...$this->domainLines());
-                    $main[] = "</blockquote>";
-                } else {
-                    $main[] = $this->i18n('domain explain');
+            $widget = $this->getState()['widget'] ?? [];
+            $ownWidget = isset($widget['chat']) && $widget['chat'] === (int) ($this->input['chat'] ?? 0);
+            if ($this->metricsEnabled($conf) && (empty($widget['id']) || !empty($widget['retry']) || !$cronOn || !$ownWidget)) {
+                $main[] = $this->metricsText($st['metrics'] ?? $this->serverMetrics());
+                if ($ownWidget && !empty($widget['denied'])) {
+                    $main[] = '<i>widget: ' . $this->i18n('widget off') . ' (INPUT_MEDIA_WIDGET_NOT_ALLOWED)</i>';
                 }
             }
 
+            if (!empty($conf['domain'])) {
+                $main[] = '<blockquote>';
+                array_push($main, ...$this->domainLines());
+                $main[] = '</blockquote>';
+            }
 
             $ports  = $this->getPorts();
-            $main[] = '';
+            if ($main) {
+                $main[] = '';
+            }
 
             // DNSTT is opened with /dnstt; its status shows once it is set up
             $dnstt   = !empty($conf['dnsttDomain']) || !empty($ports['dnstt']['enable']);
+            $ocEnabled = !$this->ocDisabled();
+            $portLabel = fn(bool $enabled, $port) => $enabled
+                ? $this->i18n('on') . ' ' . $port
+                : $this->i18n('off') . ' ' . $this->i18n('port off');
             $status  = [
                 $this->i18n(!empty($st['xray']) ? 'on' : 'off') . ' ' . $this->i18n('xray'),
-                $this->i18n(!empty($st['ocserv']) ? 'on' : 'off') . ' ' . $this->i18n('ocserv'),
+                $this->i18n($ocEnabled && !empty($st['ocserv']) ? 'on' : 'off') . ' ' . $this->i18n('ocserv'),
                 $this->i18n(!empty($st['adguard']) ? 'on' : 'off') . ' ' . $this->i18n('ad_title'),
             ];
             $portcol = [
-                $this->i18n('on') . ' 443',
-                $this->i18n('on') . ' 443',
-                $this->i18n(!empty($ports['ad']['enable']) ? 'on' : 'off') . (!empty($ports['ad']['enable']) ? ' ' . $ports['ad']['port'] : ' port is closed'),
+                $portLabel(true, 443),
+                $portLabel($ocEnabled, 443),
+                $portLabel(!empty($ports['ad']['enable']), $ports['ad']['port']),
             ];
             if ($dnstt) {
                 $status[]  = $this->i18n(!empty($st['dnstt']) ? 'on' : 'off') . ' ' . $this->i18n('dnstt');
-                $portcol[] = $this->i18n(!empty($ports['dnstt']['enable']) ? 'on' : 'off') . (!empty($ports['dnstt']['enable']) ? ' ' . $ports['dnstt']['port'] : ' port is closed');
+                $portcol[] = $portLabel(!empty($ports['dnstt']['enable']), $ports['dnstt']['port']);
             }
             // on, plus (WARP+) or off
             $status[]  = $this->i18n($this->cachedWarpStatus() === 'off' ? 'off' : 'on') . ' ' . $this->i18n('warp');
@@ -148,23 +166,21 @@ trait BotMenu
                 $status[]  = $this->i18n('on') . ' bridge';
                 $portcol[] = $conf['bridge'];
             }
-            $main[] = '<code>';
-            $main[] = $this->alignColumns([$status, $portcol]);
-            $main[] = '';
-            $main[] = $this->alignColumns([
+            // Keep the second column at the same offset across both groups.
+            $main[] = '<code>' . $this->alignColumns([
                 [
+                    ...$status, '',
                     $this->i18n($this->backupSchedule($conf['backup'] ?? '') ? 'on' : 'off') . ' autobackup',
                     $this->i18n(!empty($conf['autoupdate']) ? 'on' : 'off') . ' autoupdate',
                     $this->i18n(!empty($conf['autoscan']) ? 'on' : 'off') . ' autoscan',
                 ],
                 [
+                    ...$portcol, '',
                     $this->i18n(!empty($conf['autodeny']) ? 'on' : 'off') . ' autoblock' . (!empty($conf['deny']) ? ': ' . count($conf['deny']) : ''),
                     $this->i18n(!empty($conf['reset_monthly']) ? 'on' : 'off') . ' autoreset',
                     $cron,
                 ],
-            ]);
-            $main[] = '</code>';
-
+            ]) . '</code>';
         }
         $menu   = [
             'main' => [
@@ -392,6 +408,8 @@ trait BotMenu
     public function configMenu()
     {
         $conf = $this->getPacConf();
+        ['behind' => $update, 'branch' => $branch] = $this->gitState();
+        $text = [htmlspecialchars('v' . getenv('VER') . " $branch") . ($update ? ' (have updates)' : '')];
         if (!empty($conf['domain'])) {
             $text[] = "<blockquote>";
             array_push($text, ...$this->domainLines());
@@ -464,7 +482,7 @@ trait BotMenu
             ],
         ];
 
-        $data[] = [
+        $preferences = [
             [
                 'text'          => $this->i18n('lang'),
                 'callback_data' => "/menu lang",
@@ -474,6 +492,14 @@ trait BotMenu
                 'callback_data' => "/enterPage",
             ],
         ];
+        if ($this->isMainAdmin()) {
+            $enabled = $this->metricsEnabled($conf);
+            $preferences[] = [
+                'text' => $this->i18n('load widget') . ' ' . $this->i18n($enabled ? 'on' : 'off'),
+                'callback_data' => $enabled ? '/metrics 0' : '/metrics 1',
+            ];
+        }
+        $data[] = $preferences;
         $data[] = [
             [
                 'text'          => $this->i18n('export'),
@@ -571,49 +597,32 @@ trait BotMenu
     {
         $text[] = $this->i18n('config') . ' -> ' . $this->i18n('Ports');
         $c      = $this->portSwitches();
-        $pac    = $this->getPacConf();
-        $data   = [
-            [[
-                'text'          => $this->i18n(!empty($c['ad']) ? 'on' : 'off') . ' 853 AdguardHome DoT',
-                'callback_data' => "/hidePort ad",
-            ]],
-            [[
-                'text'          => $this->i18n(!empty($c['dnstt']) ? 'on' : 'off') . ' 53 dnstt',
-                'callback_data' => "/hidePort dnstt",
-            ]],
-        ];
-        if (!empty($pac['restart'])) {
-            $data[] = [
-                [
-                    'text'          => $this->i18n('restart'),
-                    'callback_data' => "/restart",
-                ],
-            ];
+        $data = [];
+        foreach (['ad' => '853 AdGuard Home DoT', 'dnstt' => '53 DNSTT'] as $name => $label) {
+            $data[] = [[
+                'text' => $this->i18n($c[$name] ? 'on' : 'off') . " $label",
+                'callback_data' => "/setPort $name " . (int) !$c[$name],
+            ]];
         }
-        $data[] = [
-            [
-                'text'          => $this->i18n('back'),
-                'callback_data' => "/menu config",
-            ],
-        ];
-        $this->update(
-            $this->input['chat'],
-            $this->input['message_id'],
-            implode("\n", $text ?: ['...']),
-            $data ?: false,
-        );
+        $data[] = [['text' => $this->i18n('back'), 'callback_data' => '/menu config']];
+        if (empty($this->input['message_id'])) {
+            return $this->send($this->input['chat'], implode("\n", $text), null, $data);
+        }
+        return $this->update($this->input['chat'], $this->input['message_id'], implode("\n", $text), $data);
     }
 
-    public function hidePort($container)
+    public function setPort(string $service, bool $open)
     {
-        $s = $this->portSwitches();
-        if (array_key_exists($container, $s)) {
-            $s[$container] = !$s[$container];
-            file_put_contents('/update/ports', implode('', array_map(fn($k) => "$k=1\n", array_keys(array_filter($s)))));
-            $pac = $this->getPacConf();
-            $pac['restart'] = 1;
-            $this->setPacConf($pac);
+        if (!$this->mainAdminOnly()) {
+            return;
         }
-        $this->ports();
+        $ports = $this->portSwitches();
+        if (!isset($ports[$service]) || $ports[$service] === $open) {
+            return $this->ports();
+        }
+        if (trim((string) @file_get_contents('/update/pipe')) !== '') {
+            return $this->answer($this->input['callback_id'], 'Busy', true);
+        }
+        $this->hostCommand($service . ':' . (int) $open, $this->i18n('changing port'));
     }
 }

@@ -9,7 +9,6 @@ sh /scripts/supervise.sh sshd "" 0 /usr/sbin/sshd -f /system/sshd_config -D -e "
 
 WGCF_DIR="/etc/warp"
 WGCF_CONF="$WGCF_DIR/wgcf-profile.conf"
-SOCKS_PORT="${SOCKS_PORT:-1080}"
 
 # written by the bot into the warp volume (Bot::writeWarpKey)
 WARP_LICENSE_KEY=$(head -n 1 "$WGCF_DIR/license_key" 2>/dev/null | tr -d '\r\n')
@@ -23,12 +22,12 @@ esac
 # to a private address. Replies and loopback (Docker DNS) stay allowed.
 # Flushed first: the rules are not added twice if this runs again in the
 # same network namespace.
-iptables -F OUTPUT
+iptables -F OUTPUT || exit 1
 iptables -A OUTPUT -o lo -j ACCEPT
 iptables -A OUTPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
 for net in 0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 169.254.0.0/16 172.16.0.0/12 \
     192.0.0.0/24 192.168.0.0/16 198.18.0.0/15 224.0.0.0/3; do
-    iptables -A OUTPUT -d $net -j REJECT
+    iptables -A OUTPUT -d $net -j REJECT || exit 1
 done
 
 mkdir -p "$WGCF_DIR"
@@ -38,66 +37,51 @@ cd "$WGCF_DIR" || exit 1
 # complete (the bot uses new/ for its own re-registration)
 register() (
     rm -rf boot && mkdir boot && cd boot || exit 1
-    wgcf register --accept-tos > /dev/null || exit 1
+    timeout -k 3 35 wgcf register --accept-tos >/dev/null 2>&1 || exit 1
     if [ -n "$WARP_LICENSE_KEY" ]; then
         sed -i "s/^license_key.*/license_key = \"$WARP_LICENSE_KEY\"/" wgcf-account.toml
         # a key that cannot be applied (used up, revoked) leaves free WARP
-        wgcf update > /dev/null || echo "[warp] the license key is not applied, free WARP"
+        timeout -k 3 35 wgcf update >/dev/null 2>&1 || echo "[warp] the license key is not applied, free WARP"
     fi
-    wgcf generate > /dev/null || exit 1
+    timeout -k 3 15 wgcf generate >/dev/null 2>&1 || exit 1
     # IPv4 only, no DNS line
     sh /scripts/warp_profile.sh wgcf-profile.conf || exit 1
     cd .. || exit 1
-    # the bot may have made a profile meanwhile
-    [ -f "$WGCF_CONF" ] || mv boot/wgcf-account.toml boot/wgcf-profile.conf .
+    mv boot/wgcf-account.toml boot/wgcf-profile.conf . || exit 1
     rm -rf boot
 )
 
-# a switch by the bot that was cut short: the previous profile is in old/
-if [ ! -f "$WGCF_CONF" ] && [ -f old/wgcf-profile.conf ]; then
-    echo "[warp] restoring the previous profile"
-    cp -p old/wgcf-account.toml old/wgcf-profile.conf .
-fi
-rm -rf boot new
+# Serialize boot and repairs with app/task.php in the shared warp volume.
+prepare() (
+    flock 9 || exit 1
+    if [ -s old/wgcf-profile.conf ] && [ -s old/wgcf-account.toml ]; then
+        # A profile change was interrupted before the SOCKS check committed it.
+        cp -p old/wgcf-account.toml old/wgcf-profile.conf . || exit 1
+        rm -rf old
+    fi
+    rm -rf boot new
+    if [ ! -s "$WGCF_CONF" ] && [ ! -s wgcf-account.toml ]; then
+        register || exit 1
+    fi
+    if ! sh /scripts/warp_profile.sh "$WGCF_CONF"; then
+        # Earlier wgcf 2.3 profiles sometimes lost both IPv4 fields.
+        # Rebuild from the existing account instead of registering another.
+        [ -s wgcf-account.toml ] && timeout -k 3 15 wgcf generate >/dev/null 2>&1 \
+            && sh /scripts/warp_profile.sh "$WGCF_CONF" || exit 1
+    fi
+    if ip link show wgcf-profile >/dev/null 2>&1; then
+        timeout -k 3 20 wg-quick down "$WGCF_CONF" >/dev/null 2>&1 || exit 1
+    fi
+) 9>/etc/warp/.warp-registration.lock
 
-# a profile without its IPv4 address or route (an earlier version cut them
-# out of wgcf 2.3's one-line format): made again from the same account
-if [ -f "$WGCF_CONF" ] && [ -f wgcf-account.toml ] \
-    && { ! grep -q '^Address' "$WGCF_CONF" || ! grep -q '^AllowedIPs' "$WGCF_CONF"; }; then
-    echo "[warp] the profile has no address or route, generating it again"
-    wgcf generate > /dev/null && sh /scripts/warp_profile.sh "$WGCF_CONF"
-fi
-
-until [ -f "$WGCF_CONF" ]; do
-    echo "[warp] Registering WARP account..."
-    register && break
-    echo "[warp] registration failed, again in a minute"
+while :; do
+    if [ -s /etc/warp/disabled ]; then
+        sleep 1
+        continue
+    fi
+    prepare && break
+    echo "[warp] profile unavailable, retrying in a minute"
     sleep 60
 done
 
-# left from an earlier start in this network namespace
-ip link show wgcf-profile > /dev/null 2>&1 && wg-quick down "$WGCF_CONF"
-
-# No socks proxy until WARP is up: Xray traffic meant for WARP must not
-# leave from the server's own address.
-echo "[warp] Starting WireGuard (WARP)..."
-# the bot may bring the interface up itself (re-registration) meanwhile
-until ip link show wgcf-profile > /dev/null 2>&1; do
-    # no DNS line: wg-quick would call resolvconf, which refuses to touch
-    # the resolv.conf Docker manages (Alpine 3.24) and the interface is
-    # torn down. Names are resolved by Docker DNS anyway.
-    sed -i '/^DNS *=/d' "$WGCF_CONF"
-    wg-quick up "$WGCF_CONF" && break
-    if [ -f old/wgcf-profile.conf ]; then
-        echo "[warp] the profile does not come up, back to the previous one"
-        cp -p old/wgcf-account.toml old/wgcf-profile.conf . && rm -rf old
-    fi
-    echo "[warp] WireGuard is not up, again in 30 seconds"
-    sleep 30
-done
-
-echo "[warp] Starting microsocks on port $SOCKS_PORT..."
-# -b 0.0.0.0: outgoing connections over IPv4, the address family WARP has
-# here (the profile is stripped of IPv6); without it microsocks takes the
-# first address of a name, which can be IPv6 and fail
-exec microsocks -p "$SOCKS_PORT" -b 0.0.0.0
+exec sh /scripts/warp_proxy.sh

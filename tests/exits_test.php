@@ -1,0 +1,370 @@
+<?php
+require __DIR__ . '/lib.php';
+require __DIR__ . '/../app/storage.php';
+require __DIR__ . '/../app/bot.php';
+
+// The plain PHP CI runner has no YAML extension.
+if (!function_exists('yaml_emit')) {
+    function yaml_emit($value) { return json_encode($value); }
+}
+
+class ExitTestBot extends Bot
+{
+    public array $xr;
+    public array $pacData = ['hashbot' => 'demo', 'transport' => 'Reality', 'domain' => 'vpn.example.org'];
+    public array $buttons = [];
+    public array $allowedClients = [];
+    public function getAdguard(): array { return ['dns' => ['allowed_clients' => $this->allowedClients]]; }
+    public int $changes = 0;
+    public bool $reject = false;
+    public bool $legacyTemplate = false;
+    public array $sets = [];
+    public function setPacConf(array $conf) { $this->pacData = $conf; }
+    public function importPac(array $pac) { $this->pacData = $pac; }
+    public function cloakNginx($reload = true) {}
+    public function setUpstreamDomain($domain) {}
+    public function adguardXrayClients() {}
+    public function config(): array { return ['admin' => [1, 2]]; }
+    public function getPacConf() { return $this->pacData; }
+    public function getXray() { return $this->xr; }
+    public function restartXray($c, $norestart = false, $rename = null)
+    {
+        if ($this->reject) {
+            return false;
+        }
+        $this->xr = $this->xrayNormalize($c);
+        $this->changes++;
+        return true;
+    }
+    public function userXr($i) {}
+    public function request($method, $data, $json_header = 0)
+    {
+        if (isset($data['reply_markup'])) {
+            $this->buttons = json_decode($data['reply_markup'], true)['inline_keyboard'];
+        }
+        return ['ok' => true];
+    }
+    public function originTemplate(string $type): array
+    {
+        $c = bot_read_json(__DIR__ . "/../config/$type.json");
+        if ($this->legacyTemplate && $type === 'clash') {
+            array_splice($c['rules'], -1, 0, [[
+                'type' => 'RULE-SET', 'list' => '~warp~', 'action' => 'PROXY', 'interval' => 60,
+                'behavior' => 'classical', 'name' => 'warp',
+            ]]);
+        } elseif ($this->legacyTemplate) {
+            $c['route']['rules'][] = ['outbound' => '~outbound~', 'addruleset' => true, 'createruleset' => [[
+                'name' => 'warp', 'interval' => '30s', 'rules' => [['domain_suffix' => '~warp~']],
+            ]]];
+        }
+        return $c;
+    }
+    public function createRuleSet($route, $uid, $domain)
+    {
+        $this->sets = [];
+        foreach ($route['rules'] as $rule) {
+            foreach ($rule['createruleset'] ?? [] as $set) {
+                $this->sets[$set['name']] = $set['rules'][0]['domain_suffix'];
+            }
+        }
+        return parent::createRuleSet($route, $uid, $domain);
+    }
+    public function createClashRules(string $name, array $list): void
+    {
+        $this->sets[$name] = $list;
+    }
+    public function createSrs(string $name, array $rules)
+    {
+        $this->sets[$name] = $rules[0]['domain_suffix'];
+    }
+}
+
+ob_start();
+require __DIR__ . '/../app/i18n.php';
+$b = new ExitTestBot('', $i);
+$b->ip = '192.0.2.10';
+$xr = bot_read_json(__DIR__ . '/../config/xray.json');
+$uid = $b->uuid();
+$remote = $b->uuid();
+$key = fn() => base64_encode(random_bytes(32));
+$private = $key();
+$psk = $key();
+$pbk = rtrim(strtr($key(), '+/', '-_'), '=');
+$url = "vless://$remote@edge.example.org:443?security=reality&type=tcp&pbk=$pbk&sid=aabb&sni=site.example.org&flow=xtls-rprx-vision";
+$wg = "[Interface]\nPrivateKey = $private\nAddress = 10.1.1.2/32\n[Peer]\nPublicKey = " . $key()
+    . "\nEndpoint = wg.example.org:51820\nAllowedIPs = 0.0.0.0/0, ::/0\nPresharedKey = $psk";
+$a = $b->parseExit('de', $url);
+$w = $b->parseExit('nl', $wg);
+check('REALITY imported', $a['streamSettings']['realitySettings']['shortId'] === 'aabb');
+check('WG userspace with PSK', $w['settings']['noKernelTun'] && $w['settings']['peers'][0]['preSharedKey'] === $psk);
+foreach (['ws','xhttp'] as $type) {
+    $out = $b->parseExit('test', "vless://$remote@node.example.org:443?type=$type&security=tls&path=%2Fdemo");
+    check("VLESS $type", $out['streamSettings'][$type . 'Settings']['path'] === '/demo');
+}
+foreach (['empty' => '', 'missing key' => str_replace($pbk, '', $url),
+    'private endpoint' => str_replace('edge.example.org', '127.0.0.1', $url),
+    'plaintext' => str_replace('security=reality', 'security=none', $url),
+    'second peer' => $wg . "\n[Peer]", 'hook' => $wg . "\nPostUp = false"] as $name => $bad) {
+    try {
+        $b->parseExit('test', $bad);
+        check("reject $name", false);
+    } catch (InvalidArgumentException $e) {
+        check("reject $name", true);
+    }
+}
+check('normalize CIDR', $b->exitDestination('192.0.2.55/24') === '192.0.2.0/24');
+check('normalize IPv6', $b->exitDestination('2001:db8::8/64') === '2001:db8::/64');
+check('reject invalid destinations', $b->exitDestination('192.0.2.1/38') === '' && $b->exitDestination('https://example.org') === '');
+$xr['inbounds'][0]['settings']['clients'] = [['id' => $uid, 'email' => 'alpha'], ['id' => $b->uuid(), 'email' => 'beta']];
+$xr['outbounds'] = [$a, $w];
+$b->xr = $b->xrayNormalize($xr);
+$b->input = ['from' => 1, 'chat' => 1, 'message_id' => 3, 'callback_id' => 4, 'message' => ''];
+$click = function ($value) use ($b) {
+    $b->input['callback'] = $value;
+    $b->action();
+};
+$b->xr['outbounds'][] = $b->parseExit('West_123-ABC', $url);
+$click("/ex u$uid node-West_123-ABC");
+check('mixed-case name can be selected for a user', ($b->xr['inbounds'][0]['settings']['clients'][0]['serverExit'] ?? '') === 'node-West_123-ABC'
+    && in_array('node-West_123-ABC', array_column($b->xr['routing']['rules'], 'outboundTag'), true));
+$b->xr = $b->xrayNormalize($xr);
+$b->pacData['adminhash'] = bin2hex(random_bytes(16));
+$ad = $b->adguardMenu();
+$panel = 'https://vpn.example.org/webapp' . $b->pacData['adminhash'] . '/';
+$controls = array_merge(...$ad['data']);
+check('AdGuard has exactly seven controls', array_map(fn($button) => $button['callback_data'] ?? $button['web_app']['url'], $controls)
+    === [$panel, '/adguardpsswd', '/secrets adguard', '/setAdguardKey', '/adguardreset', '/adgAllowed', '/menu']);
+check('AdGuard ClientID and reset share a row', array_column($ad['data'][2], 'callback_data') === ['/setAdguardKey', '/adguardreset']
+    && array_column($ad['data'][3], 'callback_data') === ['/adgAllowed']);
+check('AdGuard no browser link or configured clients', !str_contains($ad['text'], 'https://')
+    && $controls[3]['text'] === 'ClientID' && str_ends_with($controls[5]['text'], $b->i18n('off')));
+$b->pacData['letsencrypt'] = 'letsencrypt';
+$b->pacData['adguardkey'] = 'demo';
+$b->allowedClients = ['demo'];
+$controls = array_merge(...$b->adguardMenu()['data']);
+check('AdGuard Mini App secrets and active clients', $controls[2]['web_app']['url'] === $panel . 'secrets?s=adguard'
+    && $controls[3]['text'] === 'ClientID: demo' && str_ends_with($controls[5]['text'], $b->i18n('on')));
+unset($b->pacData['letsencrypt'], $b->pacData['adguardkey']);
+$old = "camouflage = true\n camouflage_realm = \"old\"\ncamouflage_secret = \"demo\"\n";
+$new = $b->ocservConf($old);
+check('ocserv keeps client URL without browser login', !str_contains($new, 'camouflage_realm')
+    && str_contains($new, 'camouflage_secret = "demo"') && $new === $b->ocservConf($new));
+$b->pacData['bridge'] = 'example.org';
+$b->xray();
+check('Vless first row pairs stats with the current outbound', array_column($b->buttons[0], 'callback_data') === ['/resetXrStats', '/mainOutbound']
+    && $b->buttons[0][1]['text'] === $b->i18n('main outbound name: ') . 'proxy');
+check('exit HTTPS setup prompt', str_contains(json_encode($b->buttons), 'exitHttps'));
+$b->pacData['letsencrypt'] = 'letsencrypt';
+$b->xray();
+check('owner Mini App', in_array($panel . 'exits', array_column(array_column(array_merge(...$b->buttons), 'web_app'), 'url'), true));
+foreach ([[1, -1], [2, 2]] as [$from, $chat]) {
+    $b->input['from'] = $from;
+    $b->input['chat'] = $chat;
+    $b->xray();
+    check("no exit management in group or for secondary admin $from", !str_contains(json_encode($b->buttons), '/exits'));
+}
+$b->input['from'] = $b->input['chat'] = 1;
+unset($b->pacData['letsencrypt']);
+$b->xray();
+check('no CDN or empty rows with Reality and a bridge', !str_contains(json_encode($b->buttons), 'addLinkDomain') && !in_array([], $b->buttons, true));
+$b->pacData['transport'] = 'Websocket';
+$b->xray();
+check('CDN shown for WS', str_contains(json_encode($b->buttons), 'addLinkDomain'));
+unset($b->pacData['bridge']);
+$b->pacData['transport'] = 'Reality';
+$base = $b->xr;
+$settings = $b->pacData;
+$b->pac = sys_get_temp_dir() . '/exit-test-' . bin2hex(random_bytes(6));
+$b->xr['exitDefault'] = 'rules';
+$b->xr['exitRules'] = ['example.org' => 'node-de', '192.0.2.0/24' => 'direct'];
+$b->pacData['warplist'] = ['EXAMPLE.ORG.' => true, '192.0.2.35/24' => true, 'test.org' => false,
+    '2001:db8::1/64' => false, '2001:db8::2/64' => true, 'new.example.org' => true];
+$b->pacData['blocklist'] = ['example.net' => true];
+$b->pacData['warp_mode'] = 'direct';
+$b->reject = true;
+check('rejected migration retains the original list', !$b->xrayUpdateRules() && count($b->pacData['warplist']) === 6);
+$b->reject = false;
+$b->xrayUpdateRules();
+check('explicit assignments win, old list merged once', $b->xr['exitDefault'] === 'direct'
+    && $b->xr['exitRules'] === ['example.org' => 'node-de', '192.0.2.0/24' => 'direct',
+        'test.org' => 'warp', '2001:db8::/64' => 'warp', 'new.example.org' => 'warp']
+    && $b->xr['exitRulesOff'] === ['test.org' => true] && $b->pacData === $settings + ['blocklist' => ['example.net' => true]]);
+$merged = $b->xr;
+$b->xrayUpdateRules();
+check('disabled entries stay out of Xray on restart', $b->xr == $merged && !str_contains(json_encode($b->xr['routing']), 'test.org'));
+$click('/routes');
+$counts = array_column(array_merge(...$b->buttons), 'text', 'callback_data');
+check('one selector, one destination list', array_keys($counts) === ['/ex global', '/exRules', '/xtlsblock', '/xtlsrulesset', '/happRouting', '/xray']
+    && $counts['/ex global'] === 'Default exit · vpn.example.org');
+check('routes totals include disabled', str_ends_with($counts['/exRules'], ' · 5') && str_ends_with($counts['/xtlsblock'], ' · 1')
+    && $counts['/xtlsrulesset'] === 'Ruleset · 0');
+$click('/xtlswarp');
+check('old button opens routes', $b->buttons[0][0]['callback_data'] === '/ex global');
+$click('/ex global rules');
+check('old default button cannot re-enable legacy mode', end($b->buttons)[0]['callback_data'] === '/routes'
+    && !in_array('/ex global rules', array_column(array_merge(...$b->buttons), 'callback_data'), true) && $b->xr == $merged);
+$b->addInclude('stale.example', 'warplist');
+$b->importListFile('', 'warplist');
+check('old prompts cannot write a second list', !isset($b->pacData['warplist']));
+$b->pacData['includelist'] = ['new.example.org' => true, 'pac.example' => true];
+$profile = function (string $type) use ($b, $uid) {
+    $_GET = ['s' => $uid, 't' => $type];
+    ob_start();
+    $b->subscription();
+    $text = ob_get_clean();
+    return $type === 'cl' && function_exists('yaml_parse') ? yaml_parse($text) : json_decode($text, true, 512, JSON_THROW_ON_ERROR);
+};
+$source = function ($url) {
+    return json_decode(base64_decode(strtr(basename($url), '-_', '+/')), true)['r'];
+};
+$loadSet = function ($url) use ($b, $source) {
+    $_GET['r'] = $source($url);
+    $b->sets = [];
+    $b->subscription();
+    return $b->sets;
+};
+$expected = ['WARP' => ['new.example.org'], 'node-de' => ['example.org'], 'WARP.2' => ['2001:db8::/64'],
+    'server-direct' => ['192.0.2.0/24'], 'pac' => ['pac.example']];
+foreach (['si', 'cl'] as $type) {
+    $config = $profile($type);
+    if ($type === 'si') {
+        $providers = array_column($config['route']['rule_set'], 'url', 'tag');
+        $labels = [];
+        foreach ($config['route']['rules'] as $r) {
+            if (($r['outbound'] ?? '') === 'proxy') {
+                $labels[] = $r['rule_set'];
+            }
+        }
+        check('sing-box distinct labels retain VLESS', $labels === array_map(fn($name) => [$name], array_keys($expected)));
+    } else {
+        $providers = array_map(fn($p) => $p['url'] ?? '', $config['rule-providers']);
+        check('mihomo honours template order and original action',
+            array_slice($config['rules'], 3, -1) === array_map(fn($name) => "RULE-SET, $name, PROXY", array_keys($expected)));
+    }
+    foreach ($expected as $name => $items) {
+        check("$type $name refresh", $loadSet($providers[$name]) === [$name => $items]);
+    }
+    $b->xr['exitRules']['added.example'] = 'node-West_123-ABC';
+    $fallback = $loadSet($providers['pac']);
+    check("$type stale profile keeps every active destination", $fallback === ['pac' => [
+        'new.example.org', 'pac.example', 'example.org', '192.0.2.0/24', '2001:db8::/64', 'added.example']]);
+    check("$type stale label no longer claims traffic", $loadSet($providers['WARP']) === ['WARP' => []]);
+    $refreshed = json_encode($profile($type));
+    check("$type new alias shown after refresh", str_contains($refreshed, 'node-West_123-ABC'));
+    unset($b->xr['exitRules']['added.example']);
+}
+$_GET = ['s' => $uid, 't' => 'si', 'r' => 'pac'];
+$b->subscription();
+check('old aggregate PAC provider still covers all active routes', $b->sets['pac'] === [
+    'new.example.org', 'pac.example', 'example.org', '192.0.2.0/24', '2001:db8::/64']);
+$_GET['r'] = 'warp';
+$b->subscription();
+$warp = ['2001:db8::/64', 'new.example.org'];
+check('old sing-box provider URL still serves active WARP rules', $b->sets['warp'] === $warp);
+$b->sets = [];
+$_GET['t'] = 'cl';
+$b->subscription();
+check('old mihomo provider URL still serves active WARP rules', $b->sets === ['warp' => $warp]);
+$_GET['t'] = 'si';
+unset($_GET['r']);
+$b->legacyTemplate = true;
+$profile('si');
+check('legacy template uses the same labels without duplicate warp',
+    $b->sets === ['block' => ['example.net']] + $expected);
+$clash = $profile('cl');
+check('legacy mihomo template has just one WARP domain match', in_array('RULE-SET, WARP, PROXY', $clash['rules'], true)
+    && !isset($clash['rule-providers']['warp']));
+$b->legacyTemplate = false;
+$b->xr['exitRules'] = ['192.0.2.0/24' => 'warp', '192.0.2.8' => 'node-de',
+    '2001:db8::/32' => 'node-de', '2001:db8::/64' => 'warp', '2001:db8::1' => 'direct'];
+$b->xr['exitDefault'] = 'node-Global';
+$b->xr['inbounds'][0]['settings']['clients'][0]['serverExit'] = 'node-Personal';
+foreach (['si', 'cl'] as $type) {
+    $rendered = json_encode($profile($type));
+    check("$type no personal or global alias in client", !str_contains($rendered, 'node-Global') && !str_contains($rendered, 'node-Personal'));
+}
+$profile('si');
+check('specific IPs and subnets precede larger networks', array_slice($b->sets, 1, -1) === [
+    'server-direct' => ['2001:db8::1'], 'WARP' => ['2001:db8::/64'], 'node-de' => ['192.0.2.8'],
+    'WARP.2' => ['192.0.2.0/24'], 'node-de.2' => ['2001:db8::/32'],
+]);
+$b->xr = $merged;
+$target = '/ex r' . $b->shortId('test.org');
+$click('/exRules');
+check('disabled destination is marked', str_contains(json_encode($b->buttons, JSON_UNESCAPED_UNICODE), '🔴 test.org'));
+$click("$target direct");
+check('changing a disabled rule keeps it off', isset($b->xr['exitRulesOff']['test.org']) && $b->xr['exitRules']['test.org'] === 'direct');
+$click("$target enable");
+check('enable migrated rule', str_contains(json_encode($b->xr['routing']), 'domain:test.org'));
+$click("$target disable");
+$click("$target delete");
+$b->xrayUpdateRules();
+check('deletion survives restart', !isset($b->xr['exitRules']['test.org']) && !isset($b->xr['exitRulesOff']['test.org']));
+foreach (['direct', 'warp'] as $default) {
+    $b->applyBackup(['pac' => ['warplist' => ['test.org' => true]], 'xray' => ['exitDefault' => $default] + $base], true);
+    check("inactive list with $default remains off", $b->xr['exitDefault'] === $default && isset($b->xr['exitRulesOff']['test.org'])
+        && !str_contains(json_encode($b->xr['routing']), 'test.org'));
+}
+$b->applyBackup(['pac' => ['warplist' => ['test.org' => true]], 'xray' => ['exitDefault' => 'node-nl'] + $base], true);
+check('restore honours inactive external default', isset($b->xr['exitRulesOff']['test.org']) && $b->xr['exitDefault'] === 'node-nl'
+    && count($b->exitNodes($b->xr)) === 2);
+$b->applyBackup(['pac' => ['warplist' => ['off.example' => true]]], true);
+check('PAC-only restore keeps current assignments', isset($b->xr['exitRulesOff']['off.example'], $b->xr['exitRulesOff']['test.org']));
+unlink(dirname($b->pac) . '/.' . basename($b->pac) . '.lock');
+$b->pacData = $settings;
+$b->xr = $base;
+$click("/ex u$uid");
+check('inherited server shown by domain', str_contains($b->buttons[0][0]['text'], 'vpn.example.org'));
+$click('/ex global node-de');
+check('selection returns to updated routes', $b->buttons[0][0]['callback_data'] === '/ex global'
+    && str_contains($b->buttons[0][0]['text'], '↗ de'));
+$click("/ex u$uid");
+check('inherited external node shown by alias', str_contains($b->buttons[0][0]['text'], '↗ de'));
+$click("/ex u$uid node-nl");
+$b->addExitRules('example.org, news.example.org, 192.0.2.0/24, 192.0.2.9', 'node-de');
+$click('/ex r' . $b->shortId('news.example.org') . ' warp');
+$click('/ex r' . $b->shortId('192.0.2.9') . ' direct');
+$b->pacData['blocklist'] = ['blocked.example.org' => true];
+$b->xrayUpdateRules();
+$active = $b->xr;
+$rules = $active['routing']['rules'];
+check('blocks, domains, subnets, personal, default', array_column($rules, 'outboundTag')
+    === ['api','block','block','warp','node-de','direct','node-de','node-nl','node-de']);
+check('specific first', $rules[3]['domain'] === ['domain:news.example.org'] && $rules[5]['ip'] === ['192.0.2.9']);
+check('personal by Xray user', $rules[7]['user'] === ['alpha'] && $rules[8]['network'] === 'tcp,udp');
+check('no bypass through IPIfNonMatch', $active['routing']['domainStrategy'] === 'IPOnDemand');
+check('used nodes protected', $b->exitInUse($active, 'node-de') && $b->exitInUse($active, 'node-nl'));
+check('rebuild is idempotent', $b->xrayNormalize($active) == $active);
+$before = $b->changes;
+$b->input['from'] = 2;
+$click('/ex global direct');
+$b->input['from'] = 1;
+$click('/ex global node-stale');
+check('admin and stale button checks', $b->changes === $before);
+$click("/ex u$uid");
+$buttons = json_encode($b->buttons);
+check('short callbacks', max(array_map(fn($row) => strlen($row[0]['callback_data']), $b->buttons)) <= 64);
+$backup = $b->withoutExitNodes($active);
+$missing = $b->xrayNormalize($backup);
+check('missing exits block', array_column($missing['routing']['rules'], 'outboundTag')
+    === ['api','block','block','warp','block','direct','block','block','block']);
+$backup['outbounds'] = array_values($b->exitNodes($active));
+check('same-server restore reuses local nodes', $b->xrayNormalize($backup) == $active);
+$b->xr['inbounds'][0]['settings']['clients'][0]['email'] = 'renamed';
+$b->xrayUpdateRules();
+check('rename preserves selection', $b->xr['routing']['rules'][7]['user'] === ['renamed']);
+$click("/ex u$uid inherit");
+check('inherit removes personal route', !array_column($b->xr['routing']['rules'], 'user'));
+$click('/ex r' . $b->shortId('news.example.org') . ' delete');
+check('delete one destination', count($b->xr['exitRules']) === 3);
+$_GET = ['s' => $uid, 't' => 'si'];
+ob_start();
+$b->subscription();
+$profile = ob_get_clean();
+check('generated profile', !empty(json_decode($profile, true)['outbounds']));
+foreach (['buttons' => $buttons, 'backup' => json_encode($b->withoutExitNodes($active)), 'subscription' => $profile] as $name => $value) {
+    check("no external credentials in $name", !array_filter([$remote, $private, $psk, $pbk, 'edge.example.org'],
+        fn($secret) => str_contains($value, $secret)));
+}
+ob_end_flush();
+done();

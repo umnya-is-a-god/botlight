@@ -10,6 +10,5 @@ $c = bot_config();
 require __DIR__ . '/i18n.php';
 
 $bot = new Bot($c['key'], $i);
-$bot->cleanQueue();
 $bot->setcommands();
 $bot->polling();

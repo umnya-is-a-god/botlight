@@ -1,0 +1,104 @@
+<?php
+require __DIR__ . '/lib.php';
+require __DIR__ . '/../app/storage.php';
+require __DIR__ . '/../app/bot.php';
+
+class FeatureBot extends Bot
+{
+    public array $pacData = ['hashbot' => 'test', 'domain' => 'example.org', 'transport' => 'Reality'];
+    public array $xr;
+    public array $stats = [];
+    public array $calls = [];
+    public array $reply = [];
+    public array $sshReply = [];
+    public ?array $counters = [];
+    public array $qr = [];
+
+    public function getPacConf() { return $this->pacData; }
+    public function getXray() { return $this->xr; }
+    public function restartXray($c, $norestart = false, $rename = null)
+    {
+        $this->xr = $this->xrayNormalize($c);
+        return true;
+    }
+    public function qrXray($i, $s = false) { $this->qr = [$i, (int) $s]; }
+    public function request($method, $data, $json_header = 0)
+    {
+        $this->calls[] = $method;
+        return $this->reply;
+    }
+    public function updateXrayStats(callable $fn) { $this->stats = $fn($this->stats); }
+    public function xrayCounters(): ?array { return $this->counters; }
+    public function xrayUptime(): ?int { return 7; }
+    public function sshRun($cmd, $service, $wait = true, $log = '/dev/null'): array
+    {
+        $this->calls[] = $cmd;
+        return $this->sshReply;
+    }
+    public function originTemplate(string $type): array
+    {
+        return bot_read_json(__DIR__ . "/../config/$type.json");
+    }
+}
+
+$b = new FeatureBot('', []);
+$b->xr = bot_read_json(__DIR__ . '/../config/xray.json');
+$uid = $b->uuid();
+$b->xr['inbounds'][0]['settings']['clients'] = [
+    ['id' => $uid, 'email' => 'first', 'warpExit' => true],
+    ['id' => $b->uuid(), 'email' => 'second'],
+];
+foreach (['_2', ' 2'] as $suffix) {
+    $b->qr = [];
+    $b->input = ['message' => '', 'callback' => "/qrXray $uid$suffix"];
+    $b->action();
+    check('QR callback ' . $suffix, $b->qr === [0, 2]);
+}
+check('ML-KEM in Reality URL', str_contains($b->linkXray(0), 'support-x25519mlkem768=true'));
+$b->pacData['warplist'] = ['example.net' => true];
+$b->pacData['blocklist'] = ['example.org' => true];
+$beforeMigration = $b->xr;
+foreach (['rules', 'direct', 'all'] as $mode) {
+    $b->pacData['warp_mode'] = $mode;
+    $b->xr = $b->xrayNormalize($beforeMigration);
+    check("inactive entries kept $mode", $b->xr['exitRules']['example.net'] === 'warp'
+        && isset($b->xr['exitRulesOff']['example.net']) === ($mode !== 'rules'));
+    $rules = $b->xr['routing']['rules'];
+    check("priority $mode", array_column(array_slice($rules, 0, 4), 'outboundTag') === ['api','block','block','warp']
+        && $rules[$mode === 'rules' ? 4 : 3]['user'] === ['first']);
+    check("default $mode", match ($mode) {
+        'rules' => $rules[3]['domain'] === ['domain:example.net'],
+        'all' => $rules[4]['network'] === 'tcp,udp',
+        'direct' => count($rules) === 4,
+    });
+}
+$b->xr['inbounds'][0]['settings']['clients'][0]['email'] = 'renamed';
+$b->xr = $b->xrayNormalize($b->xr);
+check('rename preserves exit', $b->xr['routing']['rules'][3]['user'] === ['renamed']);
+unset($b->xr['inbounds'][0]['settings']['clients'][0]);
+$b->xr = $b->xrayNormalize($b->xr);
+check('delete clears exit', !in_array('user-warp', array_column($b->xr['routing']['rules'], 'ruleTag'), true));
+
+$b->stats = $old = ['users' => ['first' => ['global' => ['upload' => 100]], 'second' => []]];
+$b->sshReply = ['rc' => 1, 'out' => '{}'];
+check('API failure preserves totals', !$b->resetCounters('first') && $b->stats === $old);
+$key = 'user>>>first>>>traffic>>>uplink';
+$b->sshReply = ['rc' => 0, 'out' => json_encode(['stat' => [['name' => $key, 'value' => 80]]])];
+$inbound = ['inbound>>>vless_tls>>>traffic>>>uplink' => 0, 'inbound>>>vless_tls>>>traffic>>>downlink' => 0];
+$b->counters = [$key => 80] + $inbound;
+check('unchanged count preserves totals', !$b->resetCounters('first') && $b->stats === $old);
+$b->counters = [$key => 0] + $inbound;
+check('only selected user reset', $b->resetCounters('first') && $b->stats === ['users' => ['second' => []]]);
+$b->sshReply = ['rc' => 0, 'out' => '{}'];
+check('empty global response rejected', !$b->resetCounters(null));
+$b->sshReply = ['rc' => 0, 'out' => json_encode(['stat' => array_map(fn($name) => ['name' => $name], array_keys($inbound))])];
+check('confirmed global reset', $b->resetCounters(null) && $b->stats === ['xray_uptime' => 7]);
+$b->reply = ['ok' => true, 'result' => [['update_id' => 123]]];
+check('skip last queued event', $b->cleanQueue() === 124);
+$b->reply = ['ok' => false, 'error_code' => 401];
+check('startup failure retries', $b->cleanQueue() === null && $b->retryDelay($b->reply) === 60);
+check('retry_after', $b->retryDelay(['error_code' => 429, 'parameters' => ['retry_after' => 42]]) === 42);
+$b->calls = [];
+$b->retryDelay(['error_code' => 409, 'description' => 'Conflict: webhook active']);
+check('webhook conflict', $b->calls === ['deleteWebhook']);
+done();

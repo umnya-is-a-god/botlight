@@ -1,0 +1,55 @@
+<?php
+require __DIR__ . '/lib.php';
+require __DIR__ . '/../app/storage.php';
+require __DIR__ . '/../app/bot.php';
+require __DIR__ . '/../app/webauth.php';
+require __DIR__ . '/../app/exit_manager.php';
+
+class TestExitManager extends ExitManager
+{
+    public array $xr = ['inbounds' => [['settings' => ['clients' => []]]], 'outbounds' => []];
+    public function config(): array { return ['admin' => [1, 2]]; }
+    public function getXray() { return $this->xr; }
+    public function getPacConf() { return []; }
+    public function restartXray($c, $norestart = false, $rename = null)
+    {
+        $this->xr = $c;
+        return true;
+    }
+}
+
+$token = bin2hex(random_bytes(32));
+$b = new TestExitManager($token, []);
+$sign = function ($id, $age = 0) use ($token) {
+    $q = ['auth_date' => time() - $age, 'user' => json_encode(['id' => $id])];
+    $q['hash'] = hash_hmac('sha256', "auth_date={$q['auth_date']}\nuser={$q['user']}", hash_hmac('sha256', $token, 'WebAppData', true));
+    return http_build_query($q);
+};
+foreach (['secondary' => $sign(2), 'expired' => $sign(1, 4000), 'invalid' => $sign(1) . 'x', 'missing' => null] as $case => $init) {
+    check("deny $case", $b->webExit(['initData' => $init, 'action' => 'list']) === ['error' => 'denied']);
+}
+$owner = ['initData' => $sign(1)];
+$list = $b->webExit($owner + ['action' => 'list']);
+check('empty inventory', $list['nodes'] === [] && !empty($list['revision']));
+$url = fn() => 'vless://' . $b->uuid() . '@edge.example.org:443?security=tls&type=ws';
+$add = $owner + ['action' => 'add', 'name' => 'de', 'input' => $url(), 'revision' => $list['revision']];
+$result = $b->webExit($add);
+check('inventory exposes only name, protocol and usage', $result['nodes'] === [['name' => 'de', 'protocol' => 'vless', 'used' => false]]
+    && array_keys($result) === ['nodes', 'revision'] && preg_match('/^[a-f0-9]{64}$/D', $result['revision']));
+check('stale add', $b->webExit($add) === ['error' => 'stale']);
+$add['revision'] = $result['revision'];
+check('duplicate alias', $b->webExit($add) === ['error' => 'duplicate']);
+$next = $b->webExit(['action' => 'replace', 'input' => $url()] + $add);
+check('replace changes revision', $next['revision'] !== $result['revision']);
+$remove = $owner + ['name' => 'de', 'action' => 'remove', 'revision' => $next['revision']];
+$b->xr['exitDefault'] = 'node-de';
+check('cannot remove active exit', $b->webExit($remove) === ['error' => 'used']);
+unset($b->xr['exitDefault']);
+check('remove idle exit', $b->webExit($remove)['nodes'] === []);
+$mixed = ['name' => 'West_123-ABC', 'revision' => $list['revision']] + $add;
+$added = $b->webExit($mixed);
+check('mixed-case name survives import and listing', ($added['nodes'][0]['name'] ?? '') === $mixed['name']);
+foreach (['1Invalid', 'Bad name', 'Bad/name', 'LongerThan012', 'Bad,name'] as $name) {
+    check("reject invalid name $name", $b->webExit(['name' => $name] + $mixed) === ['error' => 'invalid']);
+}
+done();

@@ -229,23 +229,38 @@ trait BotUpdate
     public function newImages(): array
     {
         $s = trim((string) @file_get_contents('/update/images'));
-        return array_values(array_filter(explode(' ', $s), fn($e) => (bool) preg_match('~^[a-z]{2,8}$~D', $e)));
+        return array_values(array_filter(explode(' ', $s), fn($e) => (bool) preg_match('~^(?:ng|php|ad|xr|oc|wg|dnstt)@[v0-9][a-zA-Z0-9.+_-]{1,120}$~D', $e)));
     }
 
     // cron: the main admin is told once about each new set of images
     public function checkImages()
     {
-        $new = implode(' ', $this->newImages());
-        $this->updateState(function ($st) use ($new) {
-            if ($new !== '' && ($st['images_notified'] ?? '') !== $new) {
-                $admin = (int) ($this->config()['admin'][0] ?? 0);
-                if ($admin) {
-                    $this->send($admin, "new images on GitHub: $new\nSettings -> " . $this->i18n('update images'));
-                }
+        $new = $this->newImages();
+        if (!$new) {
+            return;
+        }
+        $old = (array) ($this->getState()['image_versions'] ?? []);
+        $pending = [];
+        foreach ($new as $item) {
+            [$name, $version] = explode('@', $item, 2);
+            if (($old[$name] ?? '') !== $version) {
+                $pending[$name] = $version;
             }
-            $st['images_notified'] = $new;
-            return $st;
-        });
+        }
+        if (!$pending || !($admin = (int) ($this->config()['admin'][0] ?? 0))) {
+            return;
+        }
+        $text = [];
+        foreach ($pending as $name => $version) {
+            $text[] = "$name $version";
+        }
+        $r = $this->send($admin, "New versions: " . implode(', ', $text) . "\nSettings → " . $this->i18n('update images'));
+        if (!empty($r['ok'])) {
+            $this->updateState(function ($st) use ($pending) {
+                $st['image_versions'] = $pending + (array) ($st['image_versions'] ?? []);
+                return $st;
+            });
+        }
     }
 
     public function rebuildMenu()
@@ -258,12 +273,10 @@ trait BotUpdate
             $this->input['chat'],
             $this->input['message_id'],
             $this->i18n('Menu') . ' -> ' . $this->i18n('config') . ' -> ' . $this->i18n('update images') . "\n\n"
-            . ($new ? 'New on GitHub: ' . implode(', ', $new) . "\n\n" : "No new images found on the last daily check.\n\n")
-            . "The images are built and checked on GitHub every week (fresh Alpine, AdGuard Home, Xray). "
-            . "The new ones are downloaded while the VPN keeps working, then the containers restart (about a minute). "
-            . "If they are not all running and healthy within 5 minutes, the previous images come back by themselves. "
-            . "If GitHub cannot be reached, the images are built here instead: several minutes, the VPN is off meanwhile. "
-            . "Settings and data are kept; if there are new images, a backup is sent before the restart.",
+            . ($new ? $this->i18n('images available') . ' ' . implode(', ', $new) : $this->i18n('images unchanged')) . "\n\n"
+            . $this->i18n('images schedule') . "\n\n"
+            . $this->i18n('images daily') . "\n\n"
+            . $this->i18n('images install'),
             [
                 [['text' => $this->i18n('update images'), 'callback_data' => '/rebuildYes']],
                 [['text' => $this->i18n('back'), 'callback_data' => '/menu config']],
@@ -283,7 +296,7 @@ trait BotUpdate
     /**
      * scripts/update.sh is done (update, restart, images): the menu the
      * admin started from, as a new message under its report. It leaves
-     * "chat:menu" in ./update/menu; read once, for an admin only.
+     * "chat:menu" or "chat:oc:message" in ./update/menu; read once, for an admin only.
      */
     public function menuAfterHost()
     {
@@ -292,28 +305,43 @@ trait BotUpdate
             return;
         }
         bot_write('/update/menu', '');
-        if (!preg_match('~^(-?\d{1,20}):(config|update)$~D', $s, $m)
+        if (!preg_match('~^(-?\d{1,20}):(config|update|oc|ports)(?::([1-9]\d{0,18}))?$~D', $s, $m)
             || !in_array((int) $m[1], array_map('intval', $this->config()['admin'] ?? []), true)) {
             return;
         }
         $this->input = ['chat' => (int) $m[1], 'from' => (int) $m[1], 'message_id' => null, 'callback_id' => false, 'callback' => false, 'message' => '', 'username' => ''];
+        if ($m[2] === 'ports') {
+            $this->time_status = 0;
+            $this->statusCache();
+            $this->ports();
+            return;
+        }
+        if ($m[2] === 'oc') {
+            $this->refreshOcButton((int) $m[1], (int) ($m[3] ?? 0));
+            $this->setUpstreamDomainOcserv($this->getPacConf()['domain'] ?? '');
+            $this->time_status = 0;
+            $this->statusCache();
+            return;
+        }
         $this->menu($m[2]);
     }
 
     // hands a command to scripts/update.sh on the host: 1 update, 2 restart,
-    // 3 new images
+    // 3 new images, 4 stop OpenConnect, 5 start OpenConnect, ad/dnstt:0/1 ports
     public function hostCommand($cmd, $draft)
     {
         // the menu with the button becomes the note (not a draft: Telegram
         // for Android crashed on those);
         // the cron's autoupdate has no menu, a new message then
         $id = (int) ($this->input['message_id'] ?? 0);
-        if ($id) {
-            $this->update($this->input['chat'], $id, $draft);
-        } else {
-            $id = (int) ($this->send($this->input['from'], $draft)['result']['message_id'] ?? 0);
+        if ($draft !== null) {
+            if ($id) {
+                $this->update($this->input['chat'], $id, $draft);
+            } else {
+                $id = (int) ($this->send($this->input['from'], $draft)['result']['message_id'] ?? 0);
+            }
+            bot_write('/update/reload_message', "{$this->input['from']}:" . ($id ?: ''));
         }
-        bot_write('/update/reload_message', "{$this->input['from']}:" . ($id ?: ''));
         // the token for the "bot started" message; cleared by update.sh
         bot_write('/update/key', $this->key, 0600);
         bot_write('/update/curl', json_encode([

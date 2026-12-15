@@ -4,6 +4,9 @@
 require_once __DIR__ . '/bot/telegram.php';
 require_once __DIR__ . '/bot/remote.php';
 require_once __DIR__ . '/bot/settings.php';
+require_once __DIR__ . '/bot/exits.php';
+require_once __DIR__ . '/bot/exit_menu.php';
+require_once __DIR__ . '/bot/exit_import.php';
 require_once __DIR__ . '/bot/xray.php';
 require_once __DIR__ . '/bot/subscriptions.php';
 require_once __DIR__ . '/bot/lists.php';
@@ -16,6 +19,7 @@ require_once __DIR__ . '/bot/logs.php';
 require_once __DIR__ . '/bot/backup.php';
 require_once __DIR__ . '/bot/update.php';
 require_once __DIR__ . '/bot/admin.php';
+require_once __DIR__ . '/bot/metrics.php';
 require_once __DIR__ . '/bot/menu.php';
 
 class Bot
@@ -23,6 +27,9 @@ class Bot
     use BotTelegram,
         BotRemote,
         BotSettings,
+        BotExits,
+        BotExitMenu,
+        BotExitImport,
         BotXray,
         BotSubscription,
         BotLists,
@@ -35,6 +42,7 @@ class Bot
         BotBackup,
         BotUpdate,
         BotAdmin,
+        BotMetrics,
         BotMenu;
 
     // nginx in ng and up runs with the config the bot writes into /data
@@ -44,7 +52,7 @@ class Bot
     // Xray's config test: its messages (on stdout) only when it fails
     // tested as a copy named *.json: Xray 26.10.29+ refuses other file
     // extensions, even with -format json
-    const XRAY_TEST = 'f=/tmp/xray-test-$$.json; cp %s "$f" || exit 1; o=$(xray run -test -config "$f" 2>&1); r=$?; rm -f "$f"; [ $r -eq 0 ] || printf "%%s" "$o" | tail -n 20 >&2; [ $r -eq 0 ]';
+    const XRAY_TEST = 'umask 077; f=/tmp/xray-test-$$.json; cp %s "$f" || exit 1; o=$(xray run -test -config "$f" 2>&1); r=$?; rm -f "$f"; [ $r -eq 0 ] || printf "%%s" "$o" | tail -n 20 >&2; [ $r -eq 0 ]';
 
     public $input;
     public $adguard;
@@ -95,7 +103,7 @@ class Bot
     public $time_status;
 
     /**
-     * Backups hold every key and password of the server and go to Telegram,
+     * Backups hold sensitive data (excluding external exits) and go to Telegram,
      * so they are encrypted. The server keeps no backup password, only a
      * public key: the password gives, through Argon2id, the seed of an
      * X25519 key pair; a backup is a sealed box for its public key and
@@ -338,17 +346,23 @@ class Bot
             case preg_match('~^/id$~', $this->input['message'], $m):
                 $this->send($this->input['chat'], "your id: {$this->input['from']}\nchat id: {$this->input['chat']}", $this->input['message_id']);
                 break;
-            case preg_match('~^/deleteAll (includelist|blocklist|warplist|rulessetlist|white|deny)$~', $this->input['callback'], $m):
+            case preg_match('~^/deleteAll (includelist|blocklist|rulessetlist|white|deny)$~', $this->input['callback'], $m):
                 $this->deleteAll($m[1]);
                 break;
-            case preg_match('~^/exportList (includelist|blocklist|warplist|rulessetlist|white|deny)$~', $this->input['callback'], $m):
+            case preg_match('~^/exportList (includelist|blocklist|rulessetlist|white|deny)$~', $this->input['callback'], $m):
                 $this->exportList($m[1]);
                 break;
-            case preg_match('~^/hidePort (\w+)$~', $this->input['callback'], $m):
-                $this->hidePort($m[1]);
+            case preg_match('~^/setPort (ad|dnstt) ([01])$~D', $this->input['callback'], $m):
+                $this->setPort($m[1], (bool) $m[2]);
                 break;
-            case preg_match('~^/deleteYes (includelist|blocklist|warplist|rulessetlist|white|deny)$~', $this->input['callback'], $m):
+            case preg_match('~^/deleteYes (includelist|blocklist|rulessetlist|white|deny)$~', $this->input['callback'], $m):
                 $this->deleteYes($m[1]);
+                break;
+            case preg_match('~^/pacSearch$~', $this->input['callback']):
+                $this->prompt($this->i18n('pac phrase'), $this->i18n('pac phrase'), 'filterPac');
+                break;
+            case preg_match('~^/pacClear$~', $this->input['callback']):
+                $this->filterPac('');
                 break;
             case preg_match('~^/pacMenu (\d+)$~', $this->input['callback'], $m):
                 $this->pacMenu($m[1]);
@@ -414,6 +428,9 @@ class Bot
             case preg_match('~^/changeCamouflage$~', $this->input['callback'], $m):
                 $this->changeCamouflage();
                 break;
+            case preg_match('~^/ocPower (start|stop)( yes)?$~', $this->input['callback'], $m):
+                $this->ocPower($m[1]);
+                break;
             case preg_match('~^/changeOcDomain$~', $this->input['callback'], $m):
                 $this->changeOcDomain();
                 break;
@@ -466,6 +483,9 @@ class Bot
             case preg_match('~^/setSSL (letsencrypt)( yes)?$~', $this->input['callback'], $m):
                 $this->setSSL($m[1], !empty($m[2]));
                 break;
+            case preg_match('~^/metrics ([01])$~D', $this->input['callback'], $m):
+                $this->setMetricsEnabled((bool) $m[1]);
+                break;
             case preg_match('~^/lang (\w+)$~', $this->input['callback'], $m):
                 $this->setLang($m[1]);
                 break;
@@ -513,7 +533,7 @@ class Bot
             case preg_match('~^/renameAdmin (\d+)$~', $this->input['callback'], $m):
                 $this->renameAdmin($m[1]);
                 break;
-            case preg_match('~^/qrXray ([\w-]{1,40})(?:_(\d+))?$~', $this->input['callback'], $m):
+            case preg_match('~^/qrXray ([\w-]{1,40}?)(?:[ _](2))?$~', $this->input['callback'], $m):
                 $this->withXr($m[1], fn($i) => $this->qrXray($i, ($m[2] ?? '') ?: false));
                 break;
             case preg_match('~^/delupstream ([0-9a-f]{10})$~', $this->input['callback'], $m):
@@ -525,11 +545,18 @@ class Bot
             case preg_match('~^/addNipdomain$~', $this->input['callback'], $m):
                 $this->addNipdomain();
                 break;
-            case preg_match('~^/(?P<action>change|delete)(?P<typelist>includelist|blocklist|warplist|rulessetlist|white|deny) (?P<arg>[0-9a-f]{10})(?: (?P<page>\d+))?$~', $this->input['callback'], $m):
+            case preg_match('~^/(?P<action>change|delete)(?P<typelist>includelist|blocklist|rulessetlist|white|deny) (?P<arg>[0-9a-f]{10})(?: (?P<page>\d+))?$~', $this->input['callback'], $m):
                 $this->listPacChange($m['typelist'], $m['action'], $m['arg'], ($m['page'] ?? null) ?: 0);
                 break;
             case preg_match('~^/domain$~', $this->input['callback'], $m):
                 $this->domain();
+                break;
+            case preg_match('~^/warpPower (start|stop)$~', $this->input['callback'], $m):
+                $this->warpPower($m[1]);
+                break;
+            case preg_match('~^/warpCheck$~', $this->input['callback']):
+                $this->checkWarpStatus(true);
+                $this->warp();
                 break;
             case preg_match('~^/warp$~', $this->input['callback'], $m):
                 $this->warp();
@@ -546,11 +573,20 @@ class Bot
             case preg_match('~^/xtlsblock(?: (\d+))?$~', $this->input['callback'], $m):
                 $this->xtlsblock(($m[1] ?? null) ?: 0);
                 break;
-            case preg_match('~^/routes(?: (\d+))?$~', $this->input['callback'], $m):
-                $this->routes();
+            case $this->input['callback'] === '/exitHttps':
+                $this->answer($this->input['callback_id'], $this->i18n('exit https'), true);
                 break;
-            case preg_match('~^/xtlswarp(?: (\d+))?$~', $this->input['callback'], $m):
-                $this->xtlswarp(($m[1] ?? null) ?: 0);
+            case preg_match('~^/exRules(?: (\d+))?$~D', $this->input['callback'], $m):
+                $this->exitRulesMenu((int) ($m[1] ?? 0));
+                break;
+            case preg_match('~^/ex (global|add|u[\w-]{1,40}|r[0-9a-f]{10})(?: ([A-Za-z0-9_-]{1,17}))?$~D', $this->input['callback'], $m):
+                $this->exitMenu($m[1], $m[2] ?? '');
+                break;
+            case preg_match('~^/(warpMode|warpExit) ~', $this->input['callback']):
+                $this->routes(); // stale buttons from before the selector
+                break;
+            case preg_match('~^/(?:routes|xtlswarp)(?: \d+)?$~', $this->input['callback']):
+                $this->routes();
                 break;
             case preg_match('~^/xtlsrulesset(?: (\d+))?$~', $this->input['callback'], $m):
                 $this->xtlsrulesset(($m[1] ?? null) ?: 0);
@@ -582,7 +618,7 @@ class Bot
             case preg_match('~^/selfFakeDomain$~', $this->input['callback'], $m):
                 $this->selfFakeDomain();
                 break;
-            case preg_match('~^/include (includelist|blocklist|warplist|rulessetlist|white|deny)$~', $this->input['callback'], $m):
+            case preg_match('~^/include (includelist|blocklist|rulessetlist|white|deny)$~', $this->input['callback'], $m):
                 $this->include($m[1]);
                 break;
             case preg_match('~^/addOverrideHtml$~', $this->input['callback'], $m):
@@ -600,7 +636,7 @@ class Bot
             case preg_match('~^/import( yes)?$~', $this->input['callback'], $m):
                 $this->import(!empty($m[1]));
                 break;
-            case preg_match('~^/importList (includelist|blocklist|warplist|rulessetlist|white|deny)$~', $this->input['callback'], $m):
+            case preg_match('~^/importList (includelist|blocklist|rulessetlist|white|deny)$~', $this->input['callback'], $m):
                 $this->importList($m[1]);
                 break;
             case !empty($this->input['reply']):
@@ -737,6 +773,7 @@ class Bot
                 'statusCache',
                 'checkImages',
                 'checkWarpStatus',
+                'updateMetricsWidget',
             ] as $step) {
                 try {
                     $this->$step();
@@ -849,7 +886,7 @@ class Bot
                     $line .= '  '; // Два пробела между столбцами
                 }
             }
-            $result[] = $line;
+            $result[] = rtrim($line);
         }
 
         return implode("\n", $result);

@@ -2,6 +2,7 @@
 
 // Long jobs in the background, started by the bot or the cron loop:
 //   php task.php cert force|due CHAT   (Bot::certTask)
+//   php task.php warp CHAT MESSAGE   (license or +/- on stdin)
 //   php task.php logs KIND ARG CHAT MESSAGE   (Bot::logTask)
 require __DIR__ . '/timezone.php';
 
@@ -12,6 +13,28 @@ require __DIR__ . '/i18n.php';
 
 $bot = new Bot($c['key'], $i);
 switch ($argv[1] ?? '') {
+    case 'warp':
+        $chat = (int) ($argv[2] ?? 0);
+        $message = (int) ($argv[3] ?? 0);
+        $key = trim((string) fgets(STDIN, 67));
+        if ($message <= 0 || $chat <= 0 || $key === '' || !in_array($chat, $bot->adminConfig()['admin'], true)) {
+            exit(1);
+        }
+        $bot->input = ['chat' => $chat, 'from' => $chat, 'message_id' => $message, 'callback_id' => false];
+        try {
+            if (!bot_try_lock(BOT_DATA . '/warp-registration', function () use ($bot, $key) {
+                // Wait for a running probe to finish, then pause automatic
+                // repairs in wp until the new profile or rollback is ready.
+                bot_lock('/etc/warp/warp-registration', fn() => $bot->registerWarp($key));
+            })) {
+                $bot->warp($bot->i18n('warp busy'));
+            }
+        } catch (Throwable $e) {
+            // Neither the command nor the exception belongs in a chat.
+            $bot->warp($bot->i18n('warp failed'));
+        }
+        break;
+
     case 'cert':
         $chat = (int) ($argv[3] ?? 0);
         // one certbot at a time, in either container (php or service)

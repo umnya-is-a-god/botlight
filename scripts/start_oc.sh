@@ -13,6 +13,9 @@ add_nat() {
 add_nat --destination 10.10.0.5 -j ACCEPT
 add_nat -o "$INTERFACE" -j MASQUERADE
 iptables -F FORWARD
+# Keep TCP segments within the tunnel path MTU across restarts.
+iptables -t mangle -C FORWARD -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu 2>/dev/null ||
+    iptables -t mangle -A FORWARD -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu || exit 1
 iptables -F INPUT
 # VPN clients (vpns*) must not reach internal networks or this container,
 # except AdGuard DNS

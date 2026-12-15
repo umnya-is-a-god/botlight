@@ -158,7 +158,6 @@ trait BotSubscription
             <code>~outbound~</code>
             <code>~pac~</code>
             <code>~block~</code>
-            <code>~warp~</code>
             <code>~dns~</code>
             <code>~dnspath~</code>
             <code>~uid~</code>
@@ -319,6 +318,157 @@ trait BotSubscription
         return ($c['domain'] ?? null) ?: $this->ip;
     }
 
+    // Keys for a subdomain or a narrower network start with their parent's
+    // key. Sorting them lets us find the closest parent in a single pass.
+    private function exitPrefix(string $dest): string
+    {
+        if (!$this->validIpOrCidr($dest)) {
+            return 'd.' . strrev($dest) . '.';
+        }
+        [$ip, $length] = array_pad(explode('/', $dest, 2), 2, null);
+        $bytes = unpack('C*', inet_pton($ip));
+        $bits = implode('', array_map(fn($byte) => sprintf('%08b', $byte), $bytes));
+        return (str_contains($ip, ':') ? 'v6.' : 'v4.') . substr($bits, 0, $length === null ? null : (int) $length);
+    }
+
+    private function exitProviders(array $routes, array $pac): array
+    {
+        $sorted = [];
+        foreach ($routes as $dest => $target) {
+            $name = match ($target) {
+                'warp' => 'WARP',
+                'direct' => 'server-direct',
+                default => is_string($target) && $this->isExitNodeTag($target) ? $target : null,
+            };
+            if ($name !== null) {
+                $sorted[$this->exitPrefix($dest)] = [$dest, $name];
+                unset($pac[$dest]);
+            } else {
+                // Older web views only recorded that a destination needs VLESS.
+                $pac[$dest] = true;
+            }
+        }
+        ksort($sorted, SORT_STRING);
+        $ancestors = $layers = [];
+        foreach ($sorted as $prefix => [$dest, $name]) {
+            while ($ancestors && !str_starts_with($prefix, end($ancestors)[0])) {
+                array_pop($ancestors);
+            }
+            $parent = end($ancestors);
+            $depth = $parent ? $parent[2] + (int) ($parent[1] !== $name) : 0;
+            $ancestors[] = [$prefix, $name, $depth];
+            $layers[$prefix[0] === 'd' ? 0 : 1][$depth][$name][] = $dest;
+        }
+
+        // Match Xray's priority: domains before networks, exceptions before
+        // their parents. Repeated names can occur for nested A -> B -> A.
+        $sets = $counts = [];
+        $last = null;
+        foreach ([$layers[0] ?? [], $layers[1] ?? []] as $levels) {
+            krsort($levels);
+            foreach ($levels as $groups) {
+                ksort($groups);
+                foreach ($groups as $name => $items) {
+                    if ($last === $name) {
+                        array_push($sets[array_key_last($sets)], ...$items);
+                        continue;
+                    }
+                    $n = $counts[$name] = ($counts[$name] ?? 0) + 1;
+                    $sets[$n === 1 ? $name : "$name.$n"] = $items;
+                    $last = $name;
+                }
+            }
+        }
+        $sets['pac'] = array_keys($pac);
+        // Only a change to the set of names or their priority requires a new
+        // subscription. Edits within those sets use the same refresh URLs.
+        $source = 'exit.' . substr(hash('sha256', implode(',', array_keys($sets))), 0, 16) . '.';
+        return [$source, $sets];
+    }
+
+    // Expand only a standard ~pac~ provider. Preserve its outbound and position
+    // relative to the template's own block, process and direct rules.
+    private function labelExitProviders(array $c, bool $sing, array $sets, string $source): array
+    {
+        $rules = $sing ? ($c['route']['rules'] ?? []) : ($c['rules'] ?? []);
+        $taken = $sing ? array_column($c['route']['rule_set'] ?? [], 'tag') : array_keys($c['rule-providers'] ?? []);
+        $slots = [];
+        foreach ($rules as $i => $rule) {
+            if ($sing) {
+                $providers = $rule['createruleset'] ?? [];
+                $taken = array_merge($taken, array_column($providers, 'name'));
+                if (count($providers) !== 1 || !isset($providers[0]) || isset($rule['rule_set'])) {
+                    continue;
+                }
+                $provider = $providers[0];
+                $list = $provider['rules'][0]['domain_suffix'] ?? null;
+                if (($provider['rules'] ?? []) !== [['domain_suffix' => $list]]) {
+                    continue;
+                }
+            } else {
+                $provider = $rule;
+                $taken[] = $rule['name'] ?? '';
+                $list = $rule['list'] ?? null;
+                if (($rule['type'] ?? '') !== 'RULE-SET' || ($rule['behavior'] ?? '') !== 'classical') {
+                    continue;
+                }
+            }
+            $name = $provider['name'] ?? '';
+            if (in_array($name, ['pac', 'warp'], true) && $list === "~$name~") {
+                if (isset($slots[$name])) {
+                    return $c;
+                }
+                $slots[$name] = $i;
+            }
+        }
+        if (!isset($slots['pac']) || array_intersect($taken, array_diff(array_keys($sets), ['pac']))) {
+            return $c;
+        }
+        $base = $rules[$slots['pac']];
+        // Old templates often include a second, identical rule for ~warp~.
+        // Leave custom actions and independent WARP filters alone.
+        if (str_contains(json_encode($c), '"~warp~"')) {
+            if (!isset($slots['warp'])) {
+                return $c;
+            }
+            $action = $sing ? 'outbound' : 'action';
+            $legacy = $rules[$slots['warp']];
+            if (($legacy[$action] ?? null) !== ($base[$action] ?? null)
+                || abs($slots['pac'] - $slots['warp']) !== 1
+                || ($sing && array_diff_key($legacy + $base, array_flip(['outbound', 'createruleset', 'addruleset'])))) {
+                return $c;
+            }
+            unset($rules[$slots['warp']]);
+        }
+        $result = [];
+        foreach ($rules as $i => $rule) {
+            if ($i !== $slots['pac']) {
+                $result[] = $rule;
+                continue;
+            }
+            foreach ($sets as $name => $items) {
+                $copy = $base;
+                $provider = ['name' => $name, 'exitSource' => $source . $name];
+                if ($sing) {
+                    $provider['rules'] = [['domain_suffix' => $items]];
+                    $copy['createruleset'][0] = $provider + $base['createruleset'][0];
+                    if ($name !== 'pac') {
+                        unset($copy['addruleset']);
+                    }
+                } else {
+                    $copy = $provider + ['list' => $items] + $base;
+                }
+                $result[] = $copy;
+            }
+        }
+        if ($sing) {
+            $c['route']['rules'] = $result;
+        } else {
+            $c['rules'] = $result;
+        }
+        return $c;
+    }
+
     public function subscription()
     {
         switch ($_GET['t']) {
@@ -350,13 +500,31 @@ trait BotSubscription
         $uid      = $client['id'];
         $email    = $client['email'];
         $pac    = $this->getPacConf();
-        $pac["{$type}templates"] = $this->getTemplates($type);
         if ($type == 'sing' && ($pac['transport'] ?? '') == 'xhttp') {
             // sing-box has no XHTTP transport: an error, not a config it rejects
             header('Content-Type: text/plain', true, 404);
             echo 'sing-box does not support the XHTTP transport';
             exit;
         }
+        $routes = $this->activeExitRules($xr);
+        $included = array_filter($pac['includelist'] ?? []);
+        $destinations = $included + $routes;
+        $requested = is_string($_GET['r'] ?? null) ? $_GET['r'] : '';
+        if (preg_match('/^(exit\.[a-f0-9]{16}\.)([A-Za-z0-9_.-]+)$/D', $requested, $match)) {
+            [$source, $sets] = $this->exitProviders($routes, $included);
+            $name = isset($sets[$match[2]]) ? $match[2] : 'empty';
+            // Stale providers must not lose destinations or claim a wrong
+            // exit. Route the current union through PAC until the next import.
+            $items = $match[1] === $source ? ($sets[$name] ?? [])
+                : ($name === 'pac' ? array_keys($destinations) : []);
+            if ($type === 'sing') {
+                $this->createSrs($name, [['domain_suffix' => $items]]);
+            } else {
+                $this->createClashRules($name, $items);
+            }
+            return;
+        }
+        $pac["{$type}templates"] = $this->getTemplates($type);
         $domain = $this->requestDomain($pac);
         $scheme = empty($this->nginxGetTypeCert()) ? 'http' : 'https';
         $hash   = $this->getHashBot();
@@ -475,6 +643,7 @@ trait BotSubscription
                         $c['proxies'][$index]['reality-opts'] = [
                             'public-key' => '~public_key~',
                             'short-id'   => '~short_id~',
+                            'support-x25519mlkem768' => true,
                         ];
                         break;
                     case ($pac['transport'] ?? null) == 'xhttp':
@@ -516,10 +685,22 @@ trait BotSubscription
                 }
                 break;
         }
-        $c = json_decode($this->replaceTags(json_encode($c), [
-            '"~pac~"'        => json_encode(array_keys(array_filter(($pac['includelist'] ?? null) ?: []))),
+        if ($requested === '' && $routes) {
+            [$source, $sets] = $this->exitProviders($routes, $included);
+            if (count($sets) > 1) {
+                $c = $this->labelExitProviders($c, $type === 'sing', $sets, $source);
+            }
+        }
+        $templateJson = json_encode($c);
+        $warp = array_filter($routes, fn($tag) => $tag === 'warp');
+        // Older custom templates have a separate provider for WARP.
+        if (str_contains($templateJson, '"~warp~"')) {
+            $destinations = array_diff_key($destinations, $warp);
+        }
+        $c = json_decode($this->replaceTags($templateJson, [
+            '"~pac~"'        => json_encode(array_keys($destinations)),
             '"~block~"'      => json_encode(array_keys(array_filter(($pac['blocklist'] ?? null) ?: []))),
-            '"~warp~"'       => json_encode(array_keys(array_filter(($pac['warplist'] ?? null) ?: []))),
+            '"~warp~"'       => json_encode(array_keys($warp)),
             '~dns~'          => "https://$domain/dns-query$hash/$uid",
             '~dnspath~'      => "/dns-query$hash/$uid",
             '~uid~'          => $uid,
@@ -539,6 +720,7 @@ trait BotSubscription
                 $c['route'] = $this->addRuleSet($c['route']);
                 $c['route'] = $this->createRuleSet($c['route'], $uid, $domain);
                 $c          = $this->singHttpClients($c);
+                $c          = $this->singRuleDns($c, $domain);
                 if (!empty($c['route']['rules'])) {
                     foreach ($c['route']['rules'] as $k => $v) {
                         if (count($v) == 1 && array_key_exists('outbound', $v)) {
@@ -560,6 +742,16 @@ trait BotSubscription
                     }
                 }
                 break;
+        }
+        // Installed profiles can still refresh the old provider URL. A
+        // matching provider in a custom template already responded above.
+        if (($_GET['r'] ?? '') === 'warp') {
+            if ($type === 'sing') {
+                $this->createSrs('warp', [['domain_suffix' => array_keys($warp)]]);
+            } else {
+                $this->createClashRules('warp', array_keys($warp));
+            }
+            return;
         }
         if (($_GET['t'] ?? null) == 'cl') {
             header('Content-type: text/yaml');
@@ -654,37 +846,44 @@ trait BotSubscription
         $this->routes();
     }
 
+    // Split only the prefix. Ports and colons in the URL belong to the URL.
+    private function parseRuleSetKey(string $key): ?array
+    {
+        if (!preg_match('~^([^:]+):(?:(domain|ipcidr|classical):)?([^:]+):(https?://\S+)$~iD', $key, $m)) {
+            return null;
+        }
+        $path = (string) parse_url($m[4], PHP_URL_PATH);
+        return [$m[1], strtolower($m[2] ?: 'domain'), $m[3], $m[4], strtolower(pathinfo($path, PATHINFO_EXTENSION))];
+    }
+
     public function addClashRuleSet($c)
     {
         $p = $this->getPacConf();
-        if (!empty($p['rulessetlist']) && $c['add-rule-providers']) {
-            foreach ($p['rulessetlist'] as $k => $v) {
-                if (!empty($v)) {
-                    [$type, $behavior, $time, $url] = explode(':', $k, 4);
-                    if (preg_match('~\.(mrs|yaml|yml)$~', $url, $m)) {
-                        $c['rule-providers'][$url] = [
-                            'type'     => 'http',
-                            'url'      => $url,
-                            'interval' => (int) $time,
-                            'behavior' => $behavior,
-                            'format'   => $m[1],
-                        ];
-                        switch ($type) {
-                            case 'reject':
-                            case 'REJECT':
-                                array_unshift($c['rules'], [
-                                    'RULE-SET', $url, strtoupper($type)
-                                ]);
-                                break;
-
-                            default:
-                                array_splice($c['rules'], count($c['rules']) - 1, 0, [[
-                                    'RULE-SET', $url, strtoupper($type)
-                                ]]);
-                                break;
-                        }
-                    }
+        if (!empty($c['add-rule-providers'])) {
+            foreach (array_keys(array_filter($p['rulessetlist'] ?? [])) as $key) {
+                $set = $this->parseRuleSetKey($key);
+                if (!$set || !in_array($set[4], ['mrs', 'yaml', 'yml'], true)) {
+                    continue;
                 }
+                [$type, $behavior, $time, $url, $format] = $set;
+                if (!preg_match('/^(\d+)([smhd]?)$/D', $time, $interval) || (int) $interval[1] < 1) {
+                    continue;
+                }
+                $seconds = (int) $interval[1] * (['m' => 60, 'h' => 3600, 'd' => 86400][$interval[2]] ?? 1);
+                $target = match (strtolower($type)) {
+                    'reject', 'block' => 'REJECT',
+                    'direct', 'proxy', 'reject-drop' => strtoupper($type),
+                    default => $type,
+                };
+                $c['rule-providers'][$url] = [
+                    'type'     => 'http',
+                    'url'      => $url,
+                    'interval' => $seconds,
+                    'behavior' => $behavior,
+                    'format'   => $format === 'mrs' ? 'mrs' : 'yaml',
+                ];
+                $at = in_array($target, ['REJECT', 'REJECT-DROP'], true) ? 0 : max(0, count($c['rules']) - 1);
+                array_splice($c['rules'], $at, 0, [['RULE-SET', $url, $target]]);
             }
         }
         unset($c['add-rule-providers']);
@@ -692,6 +891,25 @@ trait BotSubscription
             unset($c['rule-providers']);
         }
         return $c;
+    }
+
+    public function createClashRules(string $name, array $list): void
+    {
+        header("Content-Disposition: attachment; filename=$name.yaml");
+        header('Content-Type: text/yaml');
+        $processes = in_array($name, ['process', 'package'], true);
+        $payload = array_map(function ($item) use ($processes) {
+            if ($processes) {
+                return "PROCESS-NAME,$item";
+            }
+            if (!$this->validIpOrCidr($item)) {
+                return "DOMAIN-SUFFIX,$item";
+            }
+            $ipv6 = str_contains($item, ':');
+            $cidr = str_contains($item, '/') ? $item : $item . ($ipv6 ? '/128' : '/32');
+            return ($ipv6 ? 'IP-CIDR6,' : 'IP-CIDR,') . $cidr;
+        }, $list);
+        echo yaml_emit(['payload' => $payload]);
     }
 
     public function clashRules($c, $uid, $domain)
@@ -703,30 +921,12 @@ trait BotSubscription
             if (array_key_exists('list', $v)) {
                 if (($v['type'] ?? null) == 'RULE-SET') {
                     if (!empty($_GET['r']) && ($v['name'] ?? null) == $_GET['r']) {
-                        header("Content-Disposition: attachment; filename={$v['name']}.yaml");
-                        header('Content-Type: text/yaml');
-                        switch ($v['name']) {
-                            case 'process':
-                            case 'package':
-                                echo yaml_emit(['payload' => array_map(fn($e) => "PROCESS-NAME,$e", $v['list'])]);
-                                break;
-
-                            default:
-                                echo yaml_emit(['payload' => array_map(function($e) {
-                                    if (preg_match('~^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}(/\d{1,2})?$~', $e, $m)) {
-                                        return "IP-CIDR,$e" . (empty($m[1]) ? '/32' : '');
-                                    } else {
-                                        return "DOMAIN-SUFFIX,$e";
-                                    }
-                                }, $v['list'])]);
-                                break;
-
-                        }
+                        $this->createClashRules($v['name'], $v['list']);
                         exit;
                     }
                     $c['rule-providers'][$v['name']] = [
                         'type'     => 'http',
-                        'url'      => $this->subLink($scheme, $domain, 'cl', $uid, $v['name']),
+                        'url'      => $this->subLink($scheme, $domain, 'cl', $uid, $v['exitSource'] ?? $v['name']),
                         'interval' => $v['interval'],
                         'behavior' => $v['behavior'],
                         'format'   => 'yaml',
@@ -813,6 +1013,47 @@ trait BotSubscription
         return $c;
     }
 
+    // DoH itself and the server's own lists must bootstrap from the
+    // template's fixed IPv4 entry. Never use hosts-only DNS for GitHub.
+    public function singRuleDns(array $c, string $domain): array
+    {
+        $servers = $c['dns']['servers'] ?? [];
+        $byTag = array_column($servers, null, 'tag');
+        $hosts = $byTag['dns-hosts'] ?? [];
+        $ip = $hosts['predefined'][$domain] ?? null;
+        if (($hosts['type'] ?? '') !== 'hosts' || !filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)
+            || ($c['dns']['strategy'] ?? '') !== 'ipv4_only') {
+            return $c;
+        }
+        $resolver = ['server' => 'dns-hosts', 'strategy' => 'ipv4_only'];
+        foreach ($servers as $i => $server) {
+            if (($server['type'] ?? '') === 'https' && ($server['server'] ?? '') === $domain
+                && ($server['domain_resolver'] ?? '') === 'dns-hosts'
+                && !isset($server['tls']) && !isset($server['detour'])
+                && !filter_var($domain, FILTER_VALIDATE_IP)) {
+                // Reach DoH without a DNS lookup, preserving HTTPS certificate verification.
+                unset($c['dns']['servers'][$i]['domain_resolver']);
+                $c['dns']['servers'][$i]['server'] = $ip;
+                $c['dns']['servers'][$i]['tls'] = ['enabled' => true, 'server_name' => $domain];
+            }
+        }
+        $clients = array_column($c['http_clients'] ?? [], null, 'tag');
+        if (isset($clients['bot-rules']) || ($clients['direct'] ?? null) !== ['tag' => 'direct']) {
+            return $c;
+        }
+        $added = false;
+        foreach ($c['route']['rule_set'] ?? [] as $k => $set) {
+            if (($set['http_client'] ?? '') === 'direct' && parse_url($set['url'] ?? '', PHP_URL_HOST) === $domain) {
+                if (!$added) {
+                    $c['http_clients'][] = ['tag' => 'bot-rules', 'domain_resolver' => $resolver];
+                    $added = true;
+                }
+                $c['route']['rule_set'][$k]['http_client'] = 'bot-rules';
+            }
+        }
+        return $c;
+    }
+
     public function addRuleSet($route)
     {
         if (!empty($route['rules'])) {
@@ -824,24 +1065,24 @@ trait BotSubscription
                 }
             }
             $p = $this->getPacConf();
-            if (!empty($p['rulessetlist'])) {
-                foreach ($p['rulessetlist'] as $k => $v) {
-                    if (!empty($v)) {
-                        [$type, $time, $url] = explode(':', $k, 3);
-                        if (preg_match('~\.srs$~', $url) && isset($t[$type]) && !empty($route['rules'][$t[$type]])) {
-                            $route['rule_set'][] = [
-                                "tag"             => $k,
-                                "type"            => "remote",
-                                "format"          => "binary",
-                                "url"             => $url,
-                                "http_client"     => "direct",
-                                // sing-box wants a duration ("86400s"); the list keeps plain seconds for mihomo
-                                "update_interval" => preg_match('~^\d+$~D', (string) $time) ? "{$time}s" : $time
-                            ];
-                            $route['rules'][$t[$type]]['rule_set'][] = $k;
-                        }
-                    }
+            foreach (array_keys(array_filter($p['rulessetlist'] ?? [])) as $k) {
+                $set = $this->parseRuleSetKey($k);
+                if (!$set || $set[4] !== 'srs') {
+                    continue;
                 }
+                [$type, , $time, $url] = $set;
+                if (!isset($t[$type])) {
+                    continue;
+                }
+                $route['rule_set'][] = [
+                    'tag' => $k,
+                    'type' => 'remote',
+                    'format' => 'binary',
+                    'url' => $url,
+                    'http_client' => 'direct',
+                    'update_interval' => preg_match('~^\d+$~D', $time) ? "{$time}s" : $time,
+                ];
+                $route['rules'][$t[$type]]['rule_set'][] = $k;
             }
             foreach ($route['rules'] as $k => $v) {
                 unset($route['rules'][$k]['addruleset']);
@@ -873,11 +1114,12 @@ trait BotSubscription
         header('Content-Type: application/binary');
         foreach ($rules as $k => $v) {
             if (array_key_exists('domain_suffix', $v)) {
+                $domains = $ips = [];
                 foreach ($v['domain_suffix'] as $j) {
-                    if (!preg_match('~^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}(/\d{1,2})?$~', $j, $m)) {
-                        $domains[] = $j;
+                    if ($this->validIpOrCidr($j)) {
+                        $ips[] = str_contains($j, '/') ? $j : $j . (str_contains($j, ':') ? '/128' : '/32');
                     } else {
-                        $ips[] = $j . (empty($m[1]) ? '/32' : '');
+                        $domains[] = $j;
                     }
                 }
                 unset($rules[$k]['domain_suffix']);
@@ -939,7 +1181,7 @@ trait BotSubscription
                     }
                     $ruleset[] = [
                         "tag"             => $r['name'],
-                        "url"             => $this->subLink($scheme, $domain, 'si', $uid, $r['name']),
+                        "url"             => $this->subLink($scheme, $domain, 'si', $uid, $r['exitSource'] ?? $r['name']),
                         "update_interval" => $r['interval'],
                         "type"            => "remote",
                         "format"          => "binary",

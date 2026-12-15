@@ -63,8 +63,6 @@ services:
                 condition: service_healthy
             xr:
                 condition: service_started
-            oc:
-                condition: service_started
         env_file:
             - path: ./.env
               required: true # default
@@ -289,7 +287,6 @@ services:
             - php
             - ad
             - xr
-            - oc
             - dnstt
     ad:
         # built on GitHub (scripts/images.sh), or here from the build section below

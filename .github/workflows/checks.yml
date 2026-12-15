@@ -43,6 +43,15 @@ jobs:
           done
           python3 -c 'import yaml' 2> /dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq python3-yaml; }
           python3 -c 'import sys, yaml; [yaml.safe_load(open(f)) for f in sys.argv[1:]]' config/*.yaml
+      - name: bot features and restore
+        run: |
+          php tests/bot_features_test.php
+          php tests/monitor_test.php
+          php tests/warp_status_test.php
+          php tests/exits_test.php
+          php tests/restore_test.php
+          bash tests/image_versions_test.sh
+          bash tests/image_inputs_test.sh
       - name: Mini App sign-in
         run: php tests/webapp_auth_test.php
       - name: admins
@@ -50,14 +59,18 @@ jobs:
           # the bot's data folder is /data
           sudo mkdir /data && sudo chown "$(id -u)" /data
           php tests/auth_test.php
+          php tests/exit_web_test.php
       - name: update.sh
         run: |
           bash tests/update_sh_test.sh
+          bash tests/ports_test.sh
           bash tests/update_apply_test.sh
       - name: release.sh
         run: bash tests/release_test.sh
       - name: warp_profile.sh
-        run: bash tests/warp_profile_test.sh
+        run: |
+          bash tests/warp_profile_test.sh
+          bash tests/warp_tunnel_test.sh
       - name: images.sh cleanup
         run: bash tests/images_clean_test.sh
 

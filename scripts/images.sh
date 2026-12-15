@@ -60,23 +60,22 @@ buildclean() {
     true
 }
 
-# the digest the registry has for an image (ghcr.io only), '' if unknown
-remote_digest() {
-    local repo="${IMAGES#ghcr.io/}-$1" token
-    case "$IMAGES" in ghcr.io/*) ;; *) return 0 ;; esac
-    token=$(curl -fsS -m 20 "https://ghcr.io/token?scope=repository:$repo:pull" 2> /dev/null \
-        | sed -n 's/.*"token":"\([^"]*\)".*/\1/p')
-    [ -n "$token" ] || return 0
-    curl -fsSI -m 20 -H "Authorization: Bearer $token" \
-        -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json' \
-        "https://ghcr.io/v2/$repo/manifests/$IMAGE_TAG" 2> /dev/null \
-        | tr -d '\r' | sed -n 's/^[Dd]ocker-[Cc]ontent-[Dd]igest: *//p'
+# Only metadata from the registry. A digest changes even for an identical
+# program rebuilt with a different base image. Ignore unknown versions.
+remote_version() {
+    timeout 30 docker buildx imagetools inspect "$(name "$1")" \
+        --format '{{index .Image.Config.Labels "org.botlight.version"}}' 2>/dev/null
 }
 
-# the digest the local image was downloaded with, '' if it was built here
-local_digest() {
-    docker image inspect --format '{{join .RepoDigests "\n"}}' "$(name "$1")" 2> /dev/null \
-        | sed -n "s#^$IMAGES-$1@##p" | head -n 1
+local_version() {
+    local img v
+    img=$(name "$1")
+    v=$(docker image inspect --format '{{index .Config.Labels "org.botlight.version"}}' "$img" 2>/dev/null)
+    if [[ -n "$v" && "$v" != '<no value>' ]]; then
+        echo "$v"
+    else
+        timeout 20 bash scripts/image_version.sh "$1" "$img" 2>/dev/null
+    fi
 }
 
 case "$1" in
@@ -100,8 +99,13 @@ case "$1" in
         new=""
         for s in $SERVICES; do
             n=${s#*:}
-            remote=$(remote_digest "$n")
-            [ -n "$remote" ] && [ "$remote" != "$(local_digest "$n")" ] && new="$new $n"
+            remote=$(remote_version "$n") || continue
+            [[ "$remote" =~ ^[v0-9][a-zA-Z0-9.+_-]{1,120}$ ]] || continue
+            current=$(local_version "$n") || continue
+            [[ "$current" =~ ^[v0-9][a-zA-Z0-9.+_-]{1,120}$ ]] || continue
+            if [[ "$current" != "$remote" ]]; then
+                new="$new $n@$remote"
+            fi
         done
         echo "${new# }"
         ;;

@@ -1,6 +1,50 @@
 <?php
 
 $i = [
+    'warp power failed' => ['en' => 'Could not change WARP state', 'ru' => 'Не удалось переключить WARP'],
+    'warp disabled' => ['en' => 'WARP is disabled. Its routes are blocked.', 'ru' => 'WARP выключен. Трафик через него заблокирован.'],
+    'warp starting' => ['en' => 'Starting WARP…', 'ru' => 'Запуск WARP…'],
+    'warp busy' => ['en' => 'Registration already in progress', 'ru' => 'Регистрация уже идёт'],
+    'warp register' => ['en' => 'Registering', 'ru' => 'Регистрация'],
+    'warp switch' => ['en' => 'Starting tunnel', 'ru' => 'Запуск туннеля'],
+    'warp probe' => ['en' => 'Checking tunnel and SOCKS', 'ru' => 'Проверка туннеля и SOCKS'],
+    'warp failed' => ['en' => 'Registration failed.', 'ru' => 'Ошибка перерегистрации.'],
+    'warp socks failed' => ['en' => 'New profile failed the SOCKS check.', 'ru' => 'Новый профиль не прошёл проверку SOCKS.'],
+    'warp restored' => ['en' => 'Previous profile restored.', 'ru' => 'Возвращён прежний профиль.'],
+    'warp rollback failed' => ['en' => 'Previous profile unavailable.', 'ru' => 'Не удалось запустить прежний профиль.'],
+    'warp check' => ['en' => 'Check WARP', 'ru' => 'Проверить WARP'],
+    'warp stale' => ['en' => 'No recent check', 'ru' => 'Нет свежей проверки'],
+    'warp inactive' => ['en' => 'Cloudflare did not confirm WARP', 'ru' => 'Cloudflare не подтвердил WARP'],
+    'warp profile' => ['en' => 'Could not start the IPv4 profile', 'ru' => 'Не удалось запустить профиль IPv4'],
+    'warp route' => ['en' => 'Missing tunnel address or IPv4 route', 'ru' => 'Нет адреса туннеля или маршрута IPv4'],
+    'warp handshake' => ['en' => 'No WireGuard handshake. Retrying.', 'ru' => 'Нет ответа WireGuard. Повторяю подключение.'],
+    'warp dns' => ['en' => 'WARP DNS lookup failed. Retrying.', 'ru' => 'DNS через WARP не разрешил домен. Повторяю проверку.'],
+    'warp egress' => ['en' => 'Tunnel up, WARP exit not confirmed', 'ru' => 'Туннель поднят, выход WARP не подтверждён'],
+    'warp proxy' => ['en' => 'SOCKS unavailable', 'ru' => 'SOCKS недоступен'],
+    'warp domain' => ['en' => 'IP check passed, domain check failed', 'ru' => 'По IP работает, по домену ошибка'],
+    'warp trace' => ['en' => 'No WARP confirmation via SOCKS', 'ru' => 'Через SOCKS нет подтверждения WARP'],
+    'exit global' => ['en' => 'Default exit', 'ru' => 'Общий выход'],
+    'exit destinations' => ['en' => 'Domains and subnets', 'ru' => 'Домены и подсети'],
+    'exit priority' => ['en' => 'Blocks → destination → user → default. No automatic fallback.', 'ru' => 'Блокировки → домен или подсеть → пользователь → общий выход. Автоматического обхода нет.'],
+    'exit nodes' => ['en' => 'Exit nodes', 'ru' => 'Выходные ноды'],
+    'exit https' => ['en' => 'Set up a domain and HTTPS certificate in Settings first.', 'ru' => 'Сначала настройте домен и HTTPS-сертификат в настройках.'],
+    'exit local' => ['en' => 'Add nodes in Vless → Exit nodes. Never send keys in chat.', 'ru' => 'Добавление через Vless → Выходные ноды. Не отправляйте ключи в чат.'],
+    'exit enter' => ['en' => 'Enter domains, IPs or subnets separated by commas.', 'ru' => 'Введите домены, IP или подсети через запятую.'],
+    'exit invalid' => ['en' => 'Invalid or duplicate destination. No changes applied.', 'ru' => 'Некорректный адрес или повтор. Изменения не применены.'],
+    'load widget' => ['en' => 'Widget', 'ru' => 'Виджет'],
+    'widget off' => ['en' => 'html widgets are disabled by telegram', 'ru' => 'Telegram отключил HTML-виджеты'],
+    'server load' => ['en' => 'Server load', 'ru' => 'Нагрузка сервера'],
+    'changing port' => ['en' => 'Applying port settings…', 'ru' => 'Применяю настройки порта…'],
+    'port off' => ['en' => 'off', 'ru' => 'выключено'],
+    'pac search' => ['en' => 'Search', 'ru' => 'Поиск'],
+    'pac phrase' => ['en' => 'Enter search phrase', 'ru' => 'Введите фразу для поиска'],
+    'pac reset' => ['en' => 'Reset', 'ru' => 'Сбросить'],
+    'exit user' => ['en' => 'Server exit', 'ru' => 'Выход с сервера'],
+    'exit default' => ['en' => 'Default', 'ru' => 'Общий'],
+    'exit enable' => ['en' => 'Enable rule', 'ru' => 'Включить правило'],
+    'exit disable' => ['en' => 'Disable rule', 'ru' => 'Выключить правило'],
+    'exit direct' => ['en' => 'direct', 'ru' => 'напрямую'],
+    'reset failed' => ['en' => 'Xray reset not confirmed. Saved totals kept.', 'ru' => 'Xray не подтвердил сброс. Сохранённые итоги оставлены.'],
     'cdn'                  => [
         'en' => 'CDN',
         'ru' => 'CDN',
@@ -225,6 +269,26 @@ $i = [
         'en' => 'manage updates',
         'ru' => 'обновления',
     ],
+    'images available' => [
+        'en' => 'New versions on GitHub',
+        'ru' => 'Новые версии на GitHub',
+    ],
+    'images unchanged' => [
+        'en' => 'No version changes detected on the last check.',
+        'ru' => 'Последняя проверка не выявила новых версий программ.',
+    ],
+    'images schedule' => [
+        'en' => 'GitHub checks each image on Mondays at 02:23 UTC. It rebuilds images when a program, base image, Alpine package or build recipe changes. Manual builds and pushes to build files also trigger a full build.',
+        'ru' => 'GitHub проверяет образы по понедельникам в 05:23 МСК. Образ пересобирается при изменении программы, базового образа, пакетов Alpine или параметров сборки. Ручной запуск и изменения файлов сборки запускают полную сборку.',
+    ],
+    'images daily' => [
+        'en' => 'The server checks published versions every 24 hours. Only program version changes trigger a notification. Use this button to install all updates, including security fixes.',
+        'ru' => 'Сервер сверяет версии каждые 24 часа. Бот уведомляет только о смене версии программы. Кнопка ниже устанавливает все обновления, включая исправления безопасности.',
+    ],
+    'images install' => [
+        'en' => 'The VPN stays online during download. If the registry is unavailable, the server tries a local build. Changed images trigger a backup request and a brief restart. Settings and data are kept. Failed health checks after 5 minutes trigger rollback.',
+        'ru' => 'Во время загрузки VPN работает. Если реестр недоступен, сервер пробует собрать образ локально. При изменениях бот запрашивает резервную копию и перезапускает контейнеры с сохранением данных. Если за 5 минут проверка не пройдёт, сервер вернёт прежние образы.',
+    ],
     'update images'  => [
         'en' => 'update images',
         'ru' => 'обновить образы',
@@ -318,7 +382,7 @@ $i = [
         'ru' => 'игнорировать',
     ],
     'routes block'  => [
-        'en' => 'block',
+        'en' => 'Block',
         'ru' => 'блокировка',
     ],
     'analyze'  => [
@@ -498,11 +562,11 @@ DNS-over-HTTPS с IP:
         'ru' => 'введите тег outbound, например <code>proxy</code>',
     ],
     'prompt warp'  => [
-        'en' => 'WARP gets a new account and keys (WARP is down for a few seconds). Send:
+        'en' => 'WARP gets a new account and keys (WARP traffic pauses during registration). Send:
 • a WARP+ license key: WARP+ with this key
 • <code>+</code>: keep the current WARP+ key (without a key: plain WARP)
 • <code>-</code>: remove the WARP+ key, plain WARP',
-        'ru' => 'WARP получит новый аккаунт и ключи (WARP отключится на несколько секунд). Отправьте:
+        'ru' => 'WARP получит новый аккаунт и ключи (на время регистрации трафик через WARP приостановится). Отправьте:
 • ключ лицензии WARP+ — WARP+ с этим ключом
 • <code>+</code> — оставить текущий ключ WARP+ (если ключа нет — обычный WARP)
 • <code>-</code> — удалить ключ WARP+, обычный WARP',
@@ -526,14 +590,6 @@ DNS-over-HTTPS с IP:
     'block list'  => [
         'en' => 'block list',
         'ru' => 'блокировка',
-    ],
-    'warp list'  => [
-        'en' => 'warp list',
-        'ru' => 'warp',
-    ],
-    'rulesset list'  => [
-        'en' => 'rulesset list',
-        'ru' => 'наборы правил',
     ],
     'IP & Logs'  => [
         'en' => 'IP & Logs',
@@ -576,7 +632,7 @@ DNS-over-HTTPS с IP:
         'ru' => 'по умолчанию',
     ],
     'rulesset'  => [
-        'en' => 'rulesset',
+        'en' => 'Ruleset',
         'ru' => 'наборы правил',
     ],
     'qr singbox'  => [

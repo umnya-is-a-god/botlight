@@ -18,9 +18,13 @@ start: # запуск контейнеров
 	sh ./scripts/ports.sh
 	@# the images as they are; a missing one from GitHub's registry, or built here
 	VER=$(shell cat VERSION) bash ./scripts/images.sh ensure
-	IP=$(IP) VER=$(shell cat VERSION) docker compose --env-file ./.env --env-file ./override.env up -d --force-recreate --no-build --pull never
+	IP=$(IP) VER=$(shell cat VERSION) docker compose --env-file ./.env --env-file ./override.env up -d --force-recreate --no-build --pull never $(if $(wildcard update/oc.disabled),--scale oc=0)
 	@# images no longer used: the bot's own only (quiet)
 	-@bash ./scripts/images.sh prune
+port-apply:
+	IP=$(IP) VER=$(shell cat VERSION) sh ./scripts/ports.sh "$(S)" "$(OPEN)"
+oc-start:
+	IP=$(IP) VER=$(shell cat VERSION) docker compose --env-file ./.env --env-file ./override.env up -d --no-deps --no-build --pull never oc
 u: preup start
 images: # новые образы из GitHub (без них — сборка здесь); потом make r. Кнопка бота делает то же с проверкой
 	VER=$(shell cat VERSION) bash ./scripts/images.sh update
@@ -75,8 +79,15 @@ reset: # сброс к начальному состоянию: удаляютс
 	docker compose down -v --remove-orphans
 	make u
 backup:
-	docker compose exec php php backup.php > backup.json
+	@umask 077; docker compose exec -T php php backup.php > backup.json
+export FILE
+restore-check restore:
+	@bash scripts/restore.sh $@
 cron: # установка задачи в cron для автозапуска при перезагрузке
 	@(crontab -l 2>/dev/null | grep -v "cd /root/vpnbot && make r"; echo "@reboot cd /root/vpnbot && make r") | crontab -
 uncron: # удаление задачи из cron
 	@crontab -l 2>/dev/null | grep -v "cd /root/vpnbot && make r" | crontab -
+
+.PHONY: exit-add exit-list exit-replace exit-remove
+exit-add exit-list exit-replace exit-remove:
+	@bash ./scripts/exit_node.sh $@

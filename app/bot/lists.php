@@ -1,6 +1,6 @@
 <?php
 
-// Routing lists (PAC menu): direct, block, WARP, rule sets: methods of class Bot (app/bot.php)
+// Routing lists (PAC menu): direct, block, rule sets: methods of class Bot (app/bot.php)
 trait BotLists
 {
     public function importList($type)
@@ -10,16 +10,19 @@ trait BotLists
 
     public function importListFile($message, $type)
     {
+        if ($type === 'warplist') {
+            return $this->routes(); // reply to a prompt from an older menu
+        }
         $f = $this->downloadInput(5 * 1048576);
         if ($f === null) {
             return $this->backXtlsList($type);
         }
         $list = [];
-        foreach (explode("\n", $f) as $v) {
+        foreach (explode("\n", preg_replace('/^\xEF\xBB\xBF/', '', $f)) as $v) {
             if (!empty($s = trim($v))) {
                 $t = explode(';', $s);
                 if ($type != 'rulessetlist' || preg_match('~^.+:.+:https?://.+~', $t[0])) {
-                    $list[$t[0]] = (bool) ($t[1] ?? false);
+                    $list[$t[0]] = (bool) ($t[1] ?? ($type === 'rulessetlist'));
                 }
             }
         }
@@ -30,6 +33,9 @@ trait BotLists
         }
         $p = $this->getPacConf();
         $p[$type] = $list;
+        if ($type === 'includelist') {
+            unset($_SESSION['pacSearch']);
+        }
         $this->setPacConf($p);
         $this->backXtlsList($type);
     }
@@ -45,6 +51,9 @@ trait BotLists
 
     public function addInclude(string $domains, $type)
     {
+        if ($type === 'warplist') {
+            return $this->routes(); // reply to a prompt from an older menu
+        }
         $page = 0;
         if ($type == 'rulessetlist' && !preg_match('~^.+:.+:https?://.+~', $domains)) {
             $this->send($this->input['from'], 'wrong pattern, enter [direct|block|proxy|custom outbound]:time:URL');
@@ -75,6 +84,9 @@ trait BotLists
             if ($wrong) {
                 $this->send($this->input['chat'], 'not added: ' . htmlspecialchars(implode(', ', $wrong)));
             }
+            if ($type === 'includelist' && count($wrong) < count($domains)) {
+                unset($_SESSION['pacSearch']);
+            }
             $conf[$type] ??= [];
             ksort($conf[$type]);
             $this->setPacConf($conf);
@@ -94,10 +106,6 @@ trait BotLists
                 $this->xrayUpdateRules();
                 $this->xtlsblock($page);
                 break;
-            case 'warplist':
-                $this->xrayUpdateRules();
-                $this->xtlswarp($page);
-                break;
             case 'rulessetlist':
                 $this->xtlsrulesset($page);
                 break;
@@ -107,6 +115,17 @@ trait BotLists
                 $this->denyList($page, $type == 'white' ? 1 : 0);
                 break;
         }
+    }
+
+    public function filterPac(string $query): void
+    {
+        $query = trim(mb_substr(str_replace(["\r", "\n"], ' ', $query), 0, 253));
+        if ($query === '') {
+            unset($_SESSION['pacSearch']);
+        } else {
+            $_SESSION['pacSearch'] = $query;
+        }
+        $this->pacMenu();
     }
 
     public function pacMenu($page = 0)
@@ -132,6 +151,9 @@ trait BotLists
     {
         $c = $this->getPacConf();
         unset($c[$type]);
+        if ($type === 'includelist') {
+            unset($_SESSION['pacSearch']);
+        }
         $this->setPacConf($c);
         switch ($type) {
             case 'includelist':
@@ -139,9 +161,6 @@ trait BotLists
                 break;
             case 'blocklist':
                 $this->xtlsblock();
-                break;
-            case 'warplist':
-                $this->xtlswarp();
                 break;
             case 'rulessetlist':
                 $this->xtlsrulesset();
@@ -155,14 +174,11 @@ trait BotLists
             case 'includelist':
                 $dir = 'PAC';
                 break;
-            case 'warplist':
-                $dir = 'WARP';
-                break;
             case 'blocklist':
                 $dir = 'BLOCK';
                 break;
             case 'rulessetlist':
-                $dir = 'rulesset';
+                $dir = 'Ruleset';
                 break;
             default:
                 $dir = $type;
@@ -182,14 +198,6 @@ trait BotLists
                     [
                         'text'          => $this->i18n('back'),
                         'callback_data' => "/pacMenu 0",
-                    ],
-                ];
-                break;
-            case 'warplist':
-                $data[] = [
-                    [
-                        'text'          => $this->i18n('back'),
-                        'callback_data' => "/xtlswarp",
                     ],
                 ];
                 break;
@@ -257,29 +265,9 @@ trait BotLists
         );
     }
 
-    public function xtlswarp($page = 0)
-    {
-        $text[] = $this->i18n('Menu') . ' -> ' . $this->i18n('xray') . ' -> ' . $this->i18n('routes') . ' -> ' . $this->i18n('warp list');
-
-        [$data] = $this->listPac('warplist', $page, 'xtlswarp');
-        $data[] = [
-            [
-                'text'          => $this->i18n('back'),
-                'callback_data' => "/routes",
-            ],
-        ];
-        $this->update(
-            $this->input['chat'],
-            $this->input['message_id'],
-            implode("\n", $text ?: ['...']),
-            $data ?: false,
-        );
-    }
-
-
     public function xtlsrulesset($page = 0)
     {
-        $text[] = $this->i18n('Menu') . ' -> ' . $this->i18n('xray') . ' -> ' . $this->i18n('routes') . ' -> ' . $this->i18n('rulesset list');
+        $text[] = $this->i18n('Menu') . ' -> ' . $this->i18n('xray') . ' -> ' . $this->i18n('routes') . ' -> ' . $this->i18n('rulesset');
 
         [$data, $tmp] = $this->listPac('rulessetlist', $page, 'xtlsrulesset', 1);
         $text = array_merge($text, $tmp ?: []);
@@ -306,6 +294,23 @@ trait BotLists
             ],
         ];
         $domains = $this->getPacConf()[$type] ?? [];
+        $query = '';
+        if ($type === 'includelist') {
+            $query = $_SESSION['pacSearch'] ?? '';
+            if ($query !== '') {
+                $domains = array_filter($domains, static fn($key) =>
+                    mb_stripos((string) $key, $query) !== false ||
+                    mb_stripos((string) idn_to_utf8((string) $key), $query) !== false, ARRAY_FILTER_USE_KEY);
+            }
+            $search = [[
+                'text' => '🔍 ' . ($query === '' ? $this->i18n('pac search') : mb_strimwidth($query, 0, 32, '…')) . ' (' . count($domains) . ')',
+                'callback_data' => '/pacSearch',
+            ]];
+            if ($query !== '') {
+                $search[] = ['text' => '✖ ' . $this->i18n('pac reset'), 'callback_data' => '/pacClear'];
+            }
+            $data[] = $search;
+        }
         if (!empty($domains)) {
             $all     = (int) ceil(count($domains) / $this->limit);
             $page    = min($page, $all - 1);
@@ -344,6 +349,10 @@ trait BotLists
                     ],
                 ];
             }
+            // Bulk actions always apply to the entire list.
+            if ($query !== '') {
+                return [$data, ''];
+            }
             $data[] = [
                 [
                     'text'          => $this->i18n('delete all'),
@@ -358,7 +367,7 @@ trait BotLists
                     'callback_data' => "/importList $type",
                 ],
             ];
-        } else {
+        } elseif ($query === '') {
             $data[] = [
                 [
                     'text'          => $this->i18n('import'),

@@ -1,0 +1,238 @@
+<?php
+require __DIR__ . '/lib.php';
+require __DIR__ . '/../app/storage.php';
+require __DIR__ . '/../app/bot.php';
+
+class MonitorBot extends Bot
+{
+    public array $state = [];
+    public array $calls = [];
+    public array $reply = [];
+    public int $mockAdmin = 1;
+    public array $settings = ['hashbot' => 'demo'];
+    public function config(): array { return ['admin' => [$this->mockAdmin]]; }
+    public string $mockFile = '';
+    public function downloadInput(int $max): ?string { return $this->mockFile; }
+    public function setPacConf(array $conf) { $this->settings = $conf; }
+    public function getPacConf() { return $this->settings; }
+    public function getState(): array { return $this->state; }
+    public function updateState(callable $fn): array { return $this->state = $fn($this->state); }
+    public bool $ocOff = true;
+    public array $commands = [];
+    public function hostCommand($cmd, $draft) { $this->commands[] = [$cmd, $draft]; }
+    public function getClientsOc() { return ['test']; }
+    public function secret(string $name): string { return ''; }
+    public bool $dot = false;
+    public function gitState(): array { return ['behind' => 0, 'branch' => 'dev']; }
+    public function portSwitches(): array { return ['ad' => $this->dot, 'dnstt' => false]; }
+    public function cachedStatus(): ?array { return ['xray' => true, 'ocserv' => true, 'adguard' => true]; }
+    public function ocDisabled(): bool { return $this->ocOff; }
+    public function cachedWarpStatus() { return 'off'; }
+    public function serverMetrics(): array { return ['cpu' => 19, 'io' => 0]; }
+    public function request($method, $data, $json_header = 0)
+    {
+        $this->calls[] = [$method, $data];
+        return $this->reply;
+    }
+}
+
+require __DIR__ . '/../app/i18n.php';
+putenv('VER=1.2.3');
+$b = new MonitorBot('', $i);
+$b->ocOff = false;
+[$menu] = $b->menu(return: true);
+check('menu shows both 443 indicators and no nginx', !str_contains($menu, 'nginx')
+    && str_contains($menu, "🟢 Vless        🟢 443\n🟢 OpenConnect  🟢 443\n🟢 AdGuard      🔴 off"));
+check('port and automation columns aligned', str_contains($menu, "🔴 Warp\n\n🔴 autobackup   🔴 autoblock"));
+$b->ocOff = true;
+$b->dot = true;
+$b->language = 'ru';
+[$menu] = $b->menu(return: true);
+check('stopped OC and enabled DoT', str_contains($menu, "🔴 OpenConnect  🔴 выключено\n🟢 AdGuard      🟢 853"));
+$b->language = 'en';
+$b->input = ['chat' => 1, 'from' => 1, 'message_id' => 7, 'callback_id' => 1, 'callback' => '/ocPower stop', 'message' => ''];
+$b->settings += ['oc_domain' => 'vpn', 'domain' => 'example.org', 'adminhash' => 'test'];
+$b->ocOff = false;
+$b->language = 'ru';
+check('OC status in Russian', $b->ocMenu(false)['data'][0][0]['text'] === '🟢 вкл'
+    && $b->ocMenu(true)['data'][0][0]['text'] === '🔴 выкл');
+$b->language = 'en';
+$on = $b->ocMenu();
+check('OC running switch stops the service', $on['data'][0][0] === ['text' => '🟢 on', 'callback_data' => '/ocPower stop']);
+$b->reply = ['ok' => true];
+$b->action();
+check('OC one click shows red before host response', $b->commands === [['4', null]] && count($b->calls) === 1
+    && json_decode($b->calls[0][1]['reply_markup'], true)['inline_keyboard'][0][0]['text'] === '🔴 off');
+$b->ocOff = true;
+$b->refreshOcButton(1, 7);
+$off = $b->ocMenu();
+check('OC keeps clients and settings', $on['text'] === $off['text'] && array_slice($on['data'], 1) === array_slice($off['data'], 1)
+    && str_contains(json_encode($off), 'ocUser') && $off['data'][0][0] === ['text' => '🔴 off', 'callback_data' => '/ocPower start']);
+check('OC only edits original keyboard', count($b->calls) === 1 && $b->calls[0][0] === 'editMessageReplyMarkup'
+    && $b->calls[0][1]['message_id'] === 7 && json_decode($b->calls[0][1]['reply_markup'], true)['inline_keyboard'] === $off['data']);
+$b->input['callback'] = '/ocPower start';
+$b->action();
+check('OC start immediately shows green', json_decode(end($b->calls)[1]['reply_markup'], true)['inline_keyboard'][0][0]['text'] === '🟢 on');
+$b->refreshOcButton(1, 7);
+check('OC failure restores red', json_decode(end($b->calls)[1]['reply_markup'], true)['inline_keyboard'][0][0]['text'] === '🔴 off');
+$b->action();
+$b->update(1, 7, 'other menu');
+$b->refreshOcButton(1, 7);
+check('OC does not reopen after leaving', $b->commands[1] === ['5', null] && count($b->calls) === 5 && end($b->calls)[0] === 'editMessageText');
+$b->action();
+check('OC receives host completion even after navigation', count($b->commands) === 4);
+$b->input['from'] = 2;
+$b->action();
+check('OC main admin only', count($b->commands) === 4);
+$b->calls = [];
+$b->input = [];
+$b->reply = [];
+$d = $b::diskCounters([
+    '8 0 sda 0 0 1000 0 0 0 1048 0 0 420 0',
+    '8 1 sda1 0 0 1000 0 0 0 1048 0 0 420 0',
+    '7 0 loop0 0 0 500 0 0 0 0 0 0 10 0',
+]);
+check('whole disks only', $d === ['sda' => [2048, 420]]);
+$m = $b::usageDelta([0, 100, 25, ['sda' => [0, 0]], 10], [1000000000, 200, 100, $d, 40]);
+check('CPU and I/O deltas', $m === ['cpu' => 25, 'iowait' => 30, 'io' => 1.0, 'busy' => 42]);
+check('missing disks shown as unknown', $b::usageDelta([0, 0, 0, []], [1, 0, 0, []])['io'] === null);
+check('I/O wait threshold', str_contains($b->metricsText($m), '🔴 io'));
+$sample = ['cpu' => 14, 'load' => 0.15, 'ram' => 79, 'ramUsed' => 756.8 * 1048576, 'ramTotal' => 960.7 * 1048576,
+    'disk' => 43, 'diskFree' => 5.6 * 1073741824, 'io' => 0, 'busy' => 0, 'iowait' => 0];
+check('four aligned metric rows', $b->metricsText($sample) === "<code>🟢 cpu   14%     load 0.15\n🟢 ram   79%     756.8MB/960.7MB\n🟢 disk  43%     5.6GB free\n🟢 io    0 MB/s  0% util</code>");
+check('critical thresholds', substr_count($b->metricsText(['cpu' => 89, 'ram' => 90, 'disk' => 99, 'busy' => 90]), '🔴') === 3);
+check('missing readings stay neutral', substr_count($b->metricsText([]), '⚪') === 4);
+$b->input = ['chat' => 1];
+check('no unconfirmed widget error', !str_contains($b->menu(return: true)[0], 'INPUT_MEDIA_WIDGET_NOT_ALLOWED'));
+$b->reply = ['ok' => false, 'error_code' => 400, 'description' => 'INPUT_MEDIA_WIDGET_NOT_ALLOWED'];
+$b->updateMetricsWidget();
+$b->updateMetricsWidget();
+check('denied widget backs off', count($b->calls) === 1 && $b->state['widget']['retry'] >= time() + 3599);
+check('confirmed widget refusal shown in menu', str_contains($b->menu(return: true)[0], 'INPUT_MEDIA_WIDGET_NOT_ALLOWED'));
+$b->state['widget']['retry'] = time() - 1;
+$b->reply = ['ok' => true, 'result' => ['message_id' => 7]];
+$b->updateMetricsWidget();
+[$method, $request] = $b->calls[1];
+check('automatic retry', $method === 'sendWidget' && $b->state['widget']['id'] === 7);
+check('successful widget hides fallback and error', !preg_match('/INPUT_MEDIA_WIDGET_NOT_ALLOWED| MB\/s/', $b->menu(return: true)[0]));
+check('size limits', strlen($request['chat_data']) <= 1024 && strlen($request['html']) <= 32768);
+$services = json_decode($request['chat_data'], true)['services'];
+check('no nginx in widget', !array_key_exists('nginx', $services));
+check('service status distinguishes disabled', $services['OC'] === null && $services['VLESS'] && !$services['WARP']);
+$b->reply = ['ok' => false, 'error_code' => 429, 'parameters' => ['retry_after' => 120]];
+$b->updateMetricsWidget();
+check('edits existing widget and respects flood control', $b->calls[2][0] === 'editMessageWidgetData'
+    && $b->calls[2][1]['message_id'] === 7 && $b->state['widget']['retry'] >= time() + 119);
+$b->state['widget']['retry'] = 1;
+$b->reply = ['ok' => false, 'error_code' => 400, 'description' => 'Bad Request: message to edit not found'];
+$b->updateMetricsWidget();
+check('deleted message', empty($b->state['widget']['id']));
+$b->mockAdmin = 2;
+$b->reply = ['ok' => true, 'result' => ['message_id' => 9]];
+$b->updateMetricsWidget();
+check('current main admin only', $b->calls[4][1]['chat_id'] === 2 && $b->calls[4][0] === 'sendWidget');
+
+$b->input = ['chat' => 2, 'from' => 2, 'message_id' => 42, 'callback_id' => 1, 'callback' => '/metrics 0', 'message' => ''];
+$b->settings['domain'] = 'vpn.example.org';
+$settings = $b->configMenu();
+$rows = $settings['data'];
+check('version and branch only above domains in Settings', str_starts_with($settings['text'], "v1.2.3 dev\n<blockquote>\nDomains:")
+    && !str_contains($b->menu(return: true)[0], 'v1.2.3 dev'));
+unset($b->settings['domain']);
+$preferences = array_values(array_filter($rows, fn($row) => in_array('/menu lang', array_column($row, 'callback_data'), true)));
+check('widget switch in language row', in_array('/metrics 0', array_column($preferences[0], 'callback_data'), true));
+$b->action();
+check('switch removes current widget', empty($b->state['widget']) && in_array('deleteMessage', array_column($b->calls, 0), true));
+$count = count($b->calls);
+$b->updateMetricsWidget();
+[$menu] = $b->menu(return: true);
+check('disabled skips updates and preserves services', count($b->calls) === $count && !str_contains($menu, ' cpu ') && str_contains($menu, 'Vless'));
+$b->input['callback'] = '/metrics 1';
+$b->input['from'] = 3;
+$b->action();
+check('secondary admin cannot enable widget', !$b->metricsEnabled());
+$b->input['from'] = 2;
+$b->action();
+check('enabling restores text before next widget update', str_contains($b->menu(return: true)[0], ' cpu '));
+$b->updateMetricsWidget();
+check('enabling resumes refresh', end($b->calls)[0] === 'sendWidget');
+
+$b->settings['rulessetlist'] = array_fill_keys([
+    'proxy:12h:https://example.org/list.srs',
+    'direct:domain:86400:https://example.org:8443/two.srs',
+    'block:3600:https://example.org/blocked.mrs',
+    'TeamEU:domain:86400:https://example.org/group.mrs',
+    'proxy:domain:86400:https://example.org/default.mrs',
+    'bad'
+], true);
+$c = $b->addClashRuleSet(['add-rule-providers' => true, 'rules' => [['MATCH', 'DIRECT']]]);
+check('mihomo destinations', array_column($c['rules'], 2) === ['REJECT', 'TeamEU', 'PROXY']);
+check('mihomo default behavior', $c['rule-providers']['https://example.org/blocked.mrs']['behavior'] === 'domain');
+$c = bot_read_json(__DIR__ . '/../config/sing.json');
+$c = json_decode(str_replace(['~outbound~', '~domain~', '~ip~'], ['proxy', 'vpn.example.org', '192.0.2.1'], json_encode($c)), true);
+$c['route'] = $b->addRuleSet($c['route']);
+check('sing-box durations', array_column($c['route']['rule_set'], 'update_interval') === ['12h', '86400s']);
+check('URL with port', $c['route']['rule_set'][1]['url'] === 'https://example.org:8443/two.srs');
+$c['route'] = $b->createRuleSet($c['route'], 'demo', 'vpn.example.org');
+$c = $b->singHttpClients($c);
+$profile = $b->singRuleDns($c, 'vpn.example.org');
+check('local bootstrap only', array_column($profile['route']['rule_set'], 'http_client')
+    === ['direct', 'direct', 'bot-rules', 'bot-rules']);
+$doh = $profile['dns']['servers'][1];
+check('DoH uses pinned address and verifies original name', $doh['server'] === '192.0.2.1'
+    && !isset($doh['domain_resolver']) && $doh['tls'] === ['enabled' => true, 'server_name' => 'vpn.example.org']);
+unset($c['dns']['servers'][0]);
+check('custom DNS left intact', $b->singRuleDns($c, 'vpn.example.org') === $c);
+$url = 'https://github.com/MetaCubeX/meta-rules-dat/raw/refs/heads/sing/geo/geoip/ru.srs';
+$b->input = ['chat' => 1, 'message_id' => 2];
+$b->mockFile = "\xEF\xBB\xBFdirect:86400:$url\r\nproxy:60:https://example.org/off.srs;0";
+$b->importListFile('', 'rulessetlist');
+$sing = $b->addRuleSet(bot_read_json(__DIR__ . '/../config/sing.json')['route']);
+check('SRS in seconds imported without enabled column', count($sing['rule_set']) === 1
+    && $sing['rule_set'][0]['url'] === $url && $sing['rule_set'][0]['update_interval'] === '86400s');
+$b->limit = 1;
+$b->settings['includelist'] = ['unrelated.org' => true, 'one.example' => true, 'two.example' => false, 'xn--e1afmkfd.xn--p1ai' => true];
+$b->input = ['from' => 2, 'chat' => 2, 'message_id' => 8, 'callback_id' => 7, 'message' => '', 'callback' => '/pacMenu 0'];
+$buttons = function () use ($b) {
+    $rows = json_decode(end($b->calls)[1]['reply_markup'], true)['inline_keyboard'];
+    return array_column(array_merge(...$rows), 'text', 'callback_data');
+};
+$b->action();
+check('PAC search shows total', $buttons()['/pacSearch'] === '🔍 Search (4)');
+$main = array_column(array_merge(...$b->menu(return: true)[1]), 'text', 'callback_data');
+check('no PAC count in main menu', $main['/pacMenu 0'] === 'PAC');
+$b->filterPac('EXAMPLE');
+check('PAC before pagination, includes disabled', $buttons()['/pacSearch'] === '🔍 EXAMPLE (2)' && isset($buttons()['/pacMenu 1'])
+    && !isset($buttons()['/deleteAll includelist']));
+$b->input['callback'] = '/pacMenu 1';
+$b->action();
+$id = $b->shortId('two.example');
+check('filtered page has stable id', isset($buttons()["/changeincludelist $id 1"]));
+$b->input['callback'] = "/changeincludelist $id 1";
+$b->action();
+check('toggle correct result', $b->settings['includelist']['two.example'] && isset($buttons()['/pacClear']));
+$b->input['callback'] = "/deleteincludelist $id 1";
+$b->action();
+check('delete clamps page', !isset($b->settings['includelist']['two.example']) && $buttons()['/pacSearch'] === '🔍 EXAMPLE (1)');
+$b->filterPac('ПРИМЕР');
+check('unicode search', $buttons()['/pacSearch'] === '🔍 ПРИМЕР (1)');
+$b->filterPac('nothing');
+check('empty result can be reset', $buttons()['/pacSearch'] === '🔍 nothing (0)' && isset($buttons()['/pacClear']));
+foreach (['blocklist', 'rulessetlist'] as $type) {
+    check("no search outside PAC: $type", !str_contains(json_encode($b->listPac($type, 0, 'test')), 'pacSearch'));
+}
+$b->input['callback'] = '/pacClear';
+$b->action();
+check('reset all pages', isset($buttons()['/pacMenu 2']) && !isset($buttons()['/pacClear']));
+$b->filterPac('nothing');
+$b->addInclude('new.example', 'includelist');
+check('adding domain clears filter', !isset($_SESSION['pacSearch']));
+$b->input['callback'] = '/rebuild';
+foreach (['ru' => ['05:23 МСК', '24 часа', 'пакетов Alpine'], 'en' => ['02:23 UTC', '24 hours', 'Alpine package']] as $lang => $terms) {
+    $b->language = $lang;
+    $b->action();
+    $text = end($b->calls)[1]['text'];
+    check("image schedule and update policy in $lang", array_filter($terms, fn($term) => !str_contains($text, $term)) === []
+        && isset($buttons()['/rebuildYes']));
+}
+done();

@@ -41,6 +41,11 @@ esac
 EOF
 chmod +x "$tmp/bin/curl"
 
+metadata=$(PATH="$tmp/bin:$PATH" sh scripts/release.sh o/p latest:v1.14. 'p-{v}.tgz' --metadata)
+if [[ "$metadata" != "v1.14.7 $good" || -f ./--metadata ]]; then
+    echo "FAIL metadata only"
+    failed=$((failed + 1))
+fi
 # run DESCRIPTION EXPECTED SELECT: EXPECTED is the tag printed, or "fail"
 run() {
     local got

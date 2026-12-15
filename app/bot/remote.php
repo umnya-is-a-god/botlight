@@ -10,7 +10,7 @@ trait BotRemote
      * container sees it), then renamed over the old one, which is kept as
      * <file>.prev (rollbackConfig). A rejected config is removed, the old
      * one stays and the admin gets the error. A container that cannot be
-     * reached (not running yet) gets the file untested.
+     * reached gets the file untested, except Xray which must validate exits.
      */
     public function applyConfig(string $file, string $content, string $service, string $test, int $mode = 0600, ?int $gid = null): bool
     {
@@ -24,9 +24,9 @@ trait BotRemote
         return bot_lock($file, function () use ($file, $content, $service, $test, $mode, $gid, $dir) {
             bot_write("$file.new", $content, $mode, $gid, false);
             $r = $this->sshRun(sprintf($test, escapeshellarg($dir . '/' . basename($file) . '.new')), $service);
-            if ($r['rc'] !== null && $r['rc'] !== 0) {
+            if (($r['rc'] !== null || $service === 'xr') && $r['rc'] !== 0) {
                 @unlink("$file.new");
-                $this->configRejected(basename($file), trim($r['err'] . "\n" . $r['out']));
+                $this->configRejected(basename($file), $service === 'xr' ? 'Xray validation failed. Check the server locally.' : trim($r['err'] . "\n" . $r['out']));
                 return false;
             }
             if ($r['rc'] === null) {
@@ -77,6 +77,9 @@ trait BotRemote
     public function sshRun($cmd, $service, $wait = true, $log = '/dev/null'): array
     {
         $res = ['out' => '', 'err' => '', 'rc' => null];
+        if ($service === 'oc' && $this->ocDisabled()) {
+            return $res;
+        }
         try {
             $c = @ssh2_connect($service, 22, ['hostkey' => 'ssh-ed25519']);
             if (empty($c)) {

@@ -8,6 +8,8 @@ trait BotDomain
     {
         // the include sits next to it in /etc/nginx/bot (./data/up)
         $t = str_replace('include /etc/nginx/deny;', 'include /etc/nginx/bot/deny;', $t);
+        // oc can be stopped. Its pinned Compose address needs no DNS lookup at boot.
+        $t = str_replace('server oc:443;', 'server 10.10.0.11:443;', $t);
         // no UDP here: DTLS goes to ocserv directly (docker-compose.yml);
         // nginx cannot read the name of a DTLS handshake and ocserv takes
         // no proxy protocol over UDP

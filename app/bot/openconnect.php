@@ -30,6 +30,8 @@ trait BotOpenconnect
      */
     public function ocservConf(string $t): string
     {
+        // No HTTP Basic challenge for requests without the VPN URL secret.
+        $t = preg_replace('~^[ \t]*camouflage_realm[ \t]*=.*(?:\n|$)~m', '', $t);
         if (preg_match('~^disconnect-script\s*=~m', $t)) {
             return $t;
         }
@@ -45,6 +47,9 @@ trait BotOpenconnect
         $test = is_file('/certs/cert_public') ? 'ocserv -t -c %s' : 'true';
         if (!$this->applyConfig(BOT_DATA . '/ocserv/ocserv.conf', $this->ocservConf((string) $conf), 'oc', $test)) {
             return false;
+        }
+        if ($this->ocDisabled()) {
+            return true;
         }
         $this->ssh('pkill ocserv', 'oc');
         $pac = $this->getPacConf();
@@ -127,11 +132,78 @@ trait BotOpenconnect
         $this->menu('oc');
     }
 
-    public function ocMenu()
+    public function ocDisabled(): bool
     {
-        $pac    = $this->getPacConf();
+        clearstatcache(true, '/update/oc.disabled');
+        return is_dir('/update/oc.disabled');
+    }
+
+    // A delayed host response must not reopen a menu the user has left.
+    private ?array $ocPending = null;
+
+    public function ocPower(string $action)
+    {
+        if (!$this->mainAdminOnly()) {
+            return;
+        }
+        if (($this->ocPending['until'] ?? 0) > time() || trim((string) @file_get_contents('/update/pipe')) !== '') {
+            return $this->answer($this->input['callback_id'], 'Busy', true);
+        }
+        $start = $action === 'start';
+        if ($start !== $this->ocDisabled()) {
+            return $this->menu('oc');
+        }
+        $chat = (int) $this->input['chat'];
+        $id = (int) $this->input['message_id'];
+        $this->hostCommand($start ? '5' : '4', null);
+        // Show the requested switch position immediately. The host can
+        // reject it, in which case we restore the actual position below.
+        $this->ocPending = ['chat' => $chat, 'id' => $id, 'until' => time() + 60, 'shown' => null];
+        if ($this->editOcSwitch($chat, $id, !$start)) {
+            $this->ocPending['shown'] = !$start;
+        }
+    }
+
+    private function editOcSwitch(int $chat, int $id, bool $disabled): bool
+    {
+        $menu = $this->ocMenu($disabled);
+        $r = $this->request('editMessageReplyMarkup', [
+            'chat_id' => $chat,
+            'message_id' => $id,
+            'reply_markup' => json_encode(['inline_keyboard' => $menu['data']]),
+        ]);
+        if (empty($r['ok']) && !str_contains($r['description'] ?? '', 'message is not modified')) {
+            // Retry on the same message, never send a second menu.
+            $r = $this->update($chat, $id, $menu['text'], $menu['data']);
+        }
+        return !empty($r['ok']) || str_contains($r['description'] ?? '', 'message is not modified');
+    }
+
+    public function refreshOcButton(int $chat, int $id): void
+    {
+        $pending = $this->ocPending;
+        if (!$pending || $pending['chat'] !== $chat || ($id && $pending['id'] && $pending['id'] !== $id)) {
+            return;
+        }
+        $this->ocPending = null;
+        $actual = $this->ocDisabled();
+        if ($pending['shown'] !== $actual && $pending['id']) {
+            $this->editOcSwitch($chat, $pending['id'], $actual);
+        }
+    }
+
+    public function ocMenu(?bool $disabled = null)
+    {
         $domain = $this->getDomain();
         $text[] = $this->i18n('Menu') . ' -> ' . $this->i18n('ocserv');
+        $disabled ??= $this->ocDisabled();
+        $data = [];
+        if ($this->isMainAdmin()) {
+            $data[] = [[
+                'text' => $this->i18n($disabled ? 'off' : 'on') . ' ' . $this->i18n($disabled ? 'state off' : 'state on'),
+                'callback_data' => $disabled ? '/ocPower start' : '/ocPower stop',
+            ]];
+        }
         // the login link (with the camouflage secret) and the password: in
         // the Mini App (secrets), here only masked
         $oc     = $this->getHashSubdomain('oc');
@@ -525,6 +597,9 @@ trait BotOpenconnect
     {
         if ($domain && !$this->validHost($domain)) {
             return;
+        }
+        if ($this->ocDisabled()) {
+            $domain = '';
         }
         $sub   = $this->getHashSubdomain('oc');
         $nginx = bot_read(BOT_DATA . '/up/upstream.conf');

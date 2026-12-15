@@ -1,0 +1,46 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>
+:root{color-scheme:light dark}body{margin:12px;font:14px system-ui}
+header,.row,footer{display:flex;align-items:center;gap:10px}
+header,footer{justify-content:space-between}time,footer{opacity:.75;font-size:12px}
+.row{margin:12px 0;font-variant-numeric:tabular-nums}
+b{width:3em}i{flex:1;background:#8795a52b;border-radius:4px;overflow:hidden}
+em{display:block;height:8px;background:#2799db}output{text-align:right;min-width:3em}
+#services{display:flex;flex-wrap:wrap;gap:6px;margin-top:12px}
+span{padding:4px 7px;background:#8795a51f;border-radius:8px;font-size:12px}
+</style></head>
+<body><header><strong>Server</strong><time></time></header>
+<main></main><footer><div id="io"></div><div id="disk"></div></footer>
+<div id="services"></div>
+<script>
+const widget = window.TelegramWidget;
+function draw() {
+    const m = JSON.parse(widget.chatData || '{}');
+    const main = document.querySelector('main');
+    main.textContent = '';
+    for (const [label,key] of [['CPU','cpu'],['RAM','ram'],['Disk','disk'],['I/O','busy']]) {
+        const row = document.createElement('div');
+        row.className = 'row';
+        row.innerHTML = '<b></b><i><em></em></i><output></output>';
+        row.firstChild.textContent = label;
+        const value = m[key];
+        row.lastChild.textContent = value == null ? '—' : value + '%';
+        const bar = row.querySelector('em');
+        bar.style.width = (value || 0) + '%';
+        if (value >= 90) bar.style.background = '#e36c50';
+        main.appendChild(row);
+    }
+    document.querySelector('time').textContent = m.ts ? new Date(m.ts*1000).toLocaleTimeString() : '';
+    document.querySelector('#io').textContent = m.io == null ? '' : m.io + ' MiB/s';
+    document.querySelector('#disk').textContent = m.free == null ? '' : m.free + ' GiB free';
+    const services = document.querySelector('#services');
+    services.textContent = '';
+    for (const [name,ok] of Object.entries(m.services || {})) {
+        const badge = document.createElement('span');
+        badge.textContent = (ok == null ? '— ' : ok ? '🟢 ' : '🔴 ') + name;
+        services.appendChild(badge);
+    }
+}
+if (widget) { draw(); widget.onEvent('chatDataChanged', draw); }
+</script></body></html>

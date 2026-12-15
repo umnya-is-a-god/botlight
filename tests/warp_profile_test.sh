@@ -21,7 +21,8 @@ MTU = 1280
 [Peer]
 PublicKey = peer
 AllowedIPs = 0.0.0.0/0
-Endpoint = engage.cloudflareclient.com:2408'
+Endpoint = engage.cloudflareclient.com:2408
+PersistentKeepalive = 25'
 
 check 'wgcf 2.3: one line per setting' "$(fit new '[Interface]
 PrivateKey = key
@@ -60,6 +61,16 @@ check 'refused: the file as it was' "$(cat "$tmp/v6")" "$profile"
 check 'no address at all: refused' "$(fit none '[Interface]
 [Peer]
 AllowedIPs = 0.0.0.0/0')" refused
+check 'keepalive not duplicated' "$(fit twice "$expected")" "$expected"
+check 'preserve explicit keepalive' "$(fit custom "${expected%25}18")" "${expected%25}18"
+check 'missing peer refused' "$(fit partial '[Interface]
+Address = 172.16.0.2/32
+AllowedIPs = 0.0.0.0/0')" refused
+check 'indented and CRLF' "$(fit crlf "$(printf '  [Interface]\r\n  Address = 172.16.0.2/32, ::1/128\r\n DNS = 1.1.1.1\r\n  [Peer]\r\n  AllowedIPs = 0.0.0.0/0, ::/0\r\n')")" '[Interface]
+Address = 172.16.0.2/32
+[Peer]
+AllowedIPs = 0.0.0.0/0
+PersistentKeepalive = 25'
 fit mode "$expected" > /dev/null
 check 'the private key stays private (600)' "$(stat -c %a "$tmp/mode")" 600
 

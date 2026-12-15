@@ -38,6 +38,28 @@ check() {
 check 'sshd accepts system/sshd_config' \
     'ssh-keygen -A > /dev/null && mkdir -p /etc/ssh/pinned && ssh-keygen -q -t ed25519 -N "" -f /etc/ssh/pinned/ssh_host_ed25519_key && /usr/sbin/sshd -t -f /system/sshd_config'
 
+# Exercise the patched worker using a throwaway config and a loopback-only port.
+check_oc_redirect() (
+    set -eu
+    sed -e 's/^default-domain = .*/default-domain = oc.main.example.org/' \
+        -e 's/^camouflage_secret = .*/camouflage_secret = "fixture"/' \
+        config/ocserv.conf > "$certs/ocserv.conf"
+    touch "$certs/ocserv.passwd"
+    cid=$(docker run -d -p 127.0.0.1::443 -v "$certs:/certs:ro" -v "$certs:/etc/ocserv:ro" \
+        -v "$PWD/scripts:/scripts:ro" "$image" ocserv -f -c /etc/ocserv/ocserv.conf)
+    trap 'docker rm -f "$cid" >/dev/null' EXIT
+    port=$(docker port "$cid" 443/tcp)
+    request() {
+        curl --noproxy '*' --haproxy-protocol -ksS --max-time 5 --retry 3 --retry-connrefused \
+            -H 'Host: unrelated.example.org' -X "$1" -o /dev/null -w '%{http_code} %{redirect_url}' "https://$port$2"
+    }
+    [[ $(request GET /) == '302 https://main.example.org/' ]] || exit 1
+    [[ $(request GET '/?wrong') == '404 ' ]] || exit 1
+    [[ $(request GET /another) == '404 ' ]] || exit 1
+    [[ $(request POST /) == '404 ' ]] || exit 1
+    [[ $(request GET '/?fixture') == '200 ' ]]
+)
+
 case "$kind" in
     ng)
         check 'nginx and its stream module' 'nginx -V 2>&1 | head -n 1 && test -f /usr/lib/nginx/modules/ngx_stream_module.so'
@@ -62,6 +84,12 @@ case "$kind" in
             'mkdir -p /etc/ocserv && cp /c/ocserv.passwd /etc/ocserv/ && sed "s/^isolate-workers.*/isolate-workers = true/" /c/ocserv.conf > /tmp/oc.conf && ocserv -t -c /tmp/oc.conf'
         # the bot reads the sessions with occtl (Bot::ocTraffic)
         check 'occtl runs' 'occtl --version'
+        if check_oc_redirect; then
+            echo "ok   oc: only GET / redirects, client authentication preserved"
+        else
+            echo "FAIL oc: redirect or client authentication"
+            failed=$((failed + 1))
+        fi
         ;;
     wg)
         check 'wgcf, WireGuard, microsocks' 'wgcf --help > /dev/null && command -v wg-quick && wg --version && command -v microsocks'
