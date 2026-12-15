@@ -271,7 +271,7 @@ trait BotWarp
             $reason = 'inactive';
         } elseif (in_array($trace['errno'] ?? 0, [5, 7], true)) {
             $state = trim((string) $this->ssh('cat /run/warp-state 2>/dev/null', 'wp'));
-            $reason = in_array($state, ['profile', 'route', 'handshake', 'egress'], true) ? $state : 'proxy';
+            $reason = in_array($state, ['profile', 'route', 'handshake', 'dns', 'egress'], true) ? $state : 'proxy';
         } else {
             // An IP-only success does not prove that domain traffic works.
             $ipTrace = $this->warpTrace('1.1.1.1');
@@ -357,7 +357,7 @@ trait BotWarp
         if (!$disabled) {
             $text[] = 'endpoint: ' . ($endpoint !== '' ? htmlspecialchars($endpoint) : '—');
         }
-        if ($st === 'off' && in_array($reason, ['disabled', 'starting', 'stale', 'inactive', 'proxy', 'domain', 'trace', 'profile', 'route', 'handshake', 'egress'], true)) {
+        if ($st === 'off' && in_array($reason, ['disabled', 'starting', 'stale', 'inactive', 'proxy', 'domain', 'trace', 'profile', 'route', 'handshake', 'dns', 'egress'], true)) {
             $text[] = $this->i18n("warp $reason");
             if (!empty($cached[4])) {
                 $text[] = '<code>' . htmlspecialchars($cached[4]) . '</code>';

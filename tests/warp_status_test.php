@@ -49,7 +49,7 @@ $b->endpoint = 'untrusted output';
 $b->traces = ['cloudflare.com' => ['errno' => 7]];
 $b->checkWarpStatus(true);
 check('SOCKS failure and safe endpoint', $b->cachedWarp() === ['off', '', '', 'proxy']);
-foreach (['profile', 'route', 'handshake', 'egress', 'untrusted'] as $state) {
+foreach (['profile', 'route', 'handshake', 'dns', 'egress', 'untrusted'] as $state) {
     $b->state = $state;
     $b->action();
     $reason = $state === 'untrusted' ? 'proxy' : $state;

@@ -7,6 +7,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 mkdir "$tmp"/{bin,run}
 sed -e "s|/etc/warp|$tmp|g" -e "s|/run/warp|$tmp/run/warp|g" -e "s|/scripts/|$PWD/scripts/|g" \
+    -e "s|PATH=/usr/sbin:|PATH=$tmp/bin:/usr/sbin:|g" \
     scripts/warp_tunnel.sh > "$tmp/tunnel.sh"
 cd "$tmp"
 export PATH="$tmp/bin:$PATH"
@@ -42,15 +43,24 @@ case "$*" in
     "show wgcf-profile latest-handshakes") echo peer "$(cat handshake)" ;;
     "show wgcf-profile peers") echo peer ;;
     "show wgcf-profile endpoints") echo peer 192.0.2.1:2408 ;;
-    "set wgcf-profile peer peer endpoint "*) touch rotated ;;
+    "set wgcf-profile peer peer endpoint 162.159.192.1:2408") touch rotated ;;
     *) exit 1 ;;
 esac
 EOF
-cat > bin/wgcf <<'EOF'
+cat > bin/chroot <<'EOF'
 #!/bin/sh
-test "$1" = trace || exit 1
-touch traced
-cat trace
+test -z "${HTTPS_PROXY:-}" || exit 1
+test "$1" = "$PWD/run/warp-check" || exit 1
+shift
+case "$*" in
+    "/bin/busybox su -s /bin/sh -c exec /wgcf trace nobody")
+        touch traced
+        cat trace
+        test ! -f trace_failed ;;
+    "/bin/busybox su -s /bin/sh -c exec /getent ahostsv4 cloudflare.com nobody")
+        test ! -f dns_failed ;;
+    *) exit 1 ;;
+esac
 EOF
 cat > bin/getent <<'EOF'
 #!/bin/sh
@@ -64,6 +74,8 @@ refused() {
     test ! -f run/warp-ready
 }
 echo wgcf-profile > route
+export HTTPS_PROXY=http://proxy.invalid
+date +%s > handshake
 echo warp=on > trace
 sh tunnel.sh check
 test "$(cat run/warp-ready)" = 192.0.2.2
@@ -80,20 +92,55 @@ refused
 test ! -e traced
 rm no_addr
 echo 0 > handshake
-echo warp=off > trace
+# A trace cannot override a missing or stale WireGuard handshake.
 refused
 test -f rotated
 test "$(cat run/warp-state)" = handshake
 rm rotated
+echo "$(($(date +%s) - 181))" > handshake
+refused
+test -f rotated
+rm rotated
 date +%s > handshake
+echo warp=off > trace
 refused
 test "$(cat run/warp-state)" = egress
 test ! -e rotated
 refused
-test ! -e up
+test -f rotated
+test -e up
+rm rotated
 echo warp=plus > trace
 sh tunnel.sh check
 test "$(cat run/warp-state)" = ok
+# A failed trace is not healthy even if it printed a success line first.
+touch trace_failed
+refused
+test "$(cat run/warp-state)" = egress
+rm trace_failed
+sh tunnel.sh check
+# Do not let a successful Go lookup mask a failure in the proxy's resolver.
+rm traced
+touch dns_failed
+refused
+test "$(cat run/warp-state)" = dns
+test ! -e traced
+test ! -e rotated
+refused
+test -f rotated
+rm rotated dns_failed
+sh tunnel.sh check
+test "$(cat run/warp-state)" = ok
+test "$(cat run/warp-ready)" = 192.0.2.2
+# Do not overwrite or replace an explicitly configured peer.
+sed -i 's/engage.cloudflareclient.com/192.0.2.1/' wgcf-profile.conf
+echo warp=off > trace
+refused
+refused
+test ! -e rotated
+test ! -e up
+echo warp=on > trace
+sh tunnel.sh check
 sh tunnel.sh down
 test ! -e up
 test ! -f run/warp-ready

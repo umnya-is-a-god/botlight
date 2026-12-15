@@ -41,7 +41,7 @@ up() (
     timeout -k 3 25 wg-quick up "$dir/$conf" >/dev/null 2>&1
 )
 
-# A missing handshake can be local to a single Cloudflare anycast address.
+# A missing handshake or a broken exit can be local to one anycast address.
 # Change only the peer endpoint, keeping the keys, routes and filters intact.
 rotate() {
     grep -Eq '^Endpoint[[:space:]]*=[[:space:]]*engage\.cloudflareclient\.com:2408$' "$conf" || return 1
@@ -60,6 +60,12 @@ rotate() {
     wg set "$dev" peer "$peer" endpoint "$next:2408" 2>/dev/null
 }
 
+# Only fixed commands, with no inherited proxy settings or account files.
+as_proxy() {
+    timeout -k 2 "$1" env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin \
+        chroot /run/warp-check /bin/busybox su -s /bin/sh -c "$2" nobody 2>/dev/null
+}
+
 probe() {
     [ ! -s /etc/warp/disabled ] || return 1
     if ! ip link show "$dev" >/dev/null 2>&1 && ! up; then
@@ -74,26 +80,41 @@ probe() {
         down
         return 1
     fi
-    if timeout -k 2 8 wgcf trace 2>/dev/null | grep -qE '^warp=(on|plus)$'; then
+    # Trigger traffic before reading the handshake on a newly started peer.
+    # Go's resolver (wgcf) can succeed even when libc (microsocks) fails.
+    reason=egress
+    if ! as_proxy 4 'exec /getent ahostsv4 cloudflare.com' >/dev/null; then
+        reason=dns
+    elif trace=$(as_proxy 8 'exec /wgcf trace') &&
+        printf '%s\n' "$trace" | grep -qE '^warp=(on|plus)$'; then
+        reason=ok
+    fi
+    last=$(wg show "$dev" latest-handshakes | awk 'NR==1 && $2 ~ /^[0-9]+$/ {print $2}')
+    now=$(date +%s)
+    if [ "${last:-0}" -lt "$((now - 180))" ] || [ "${last:-0}" -gt "$now" ]; then
+        echo handshake > "$state"
+        rotate || down
+        return 1
+    fi
+    if [ "$reason" = ok ]; then
+        [ ! -s /etc/warp/disabled ] || return 1
         printf '%s\n' "$addr" > "$ready.tmp" && mv "$ready.tmp" "$ready" || return 1
         echo ok > "$state"
         return 0
     fi
-    last=$(wg show "$dev" latest-handshakes | awk 'NR==1 {print $2}')
-    if [ "${last:-0}" -lt "$(($(date +%s) - 180))" ]; then
-        echo handshake > "$state"
-        rotate || down
-    else
-        # The peer answered but Cloudflare did not confirm an exit.
-        if [ "$(cat "$state" 2>/dev/null)" = egress ]; then down; fi
-        echo egress > "$state"
-    fi
+    # Give a transient failure one retry before changing the endpoint.
+    previous=$(cat "$state" 2>/dev/null)
+    echo "$reason" > "$state"
+    case "$previous" in
+        dns|egress) rotate || down ;;
+    esac
     return 1
 }
 
 case "${1:-}" in
     down)
         stop_proxy && down || exit 2
+        rm -f "$state"
         ;;
     check)
         # One attempt per monitor tick. Exit 1 is reserved for a busy flock.
@@ -109,6 +130,7 @@ case "${1:-}" in
                 done
                 exit 2
             fi
+            rm -f "$ready"
             sleep 1
         done
         exit 2

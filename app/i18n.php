@@ -18,6 +18,7 @@ $i = [
     'warp profile' => ['en' => 'Could not start the IPv4 profile', 'ru' => 'Не удалось запустить профиль IPv4'],
     'warp route' => ['en' => 'Missing tunnel address or IPv4 route', 'ru' => 'Нет адреса туннеля или маршрута IPv4'],
     'warp handshake' => ['en' => 'No WireGuard handshake. Retrying.', 'ru' => 'Нет ответа WireGuard. Повторяю подключение.'],
+    'warp dns' => ['en' => 'WARP DNS lookup failed. Retrying.', 'ru' => 'DNS через WARP не разрешил домен. Повторяю проверку.'],
     'warp egress' => ['en' => 'Tunnel up, WARP exit not confirmed', 'ru' => 'Туннель поднят, выход WARP не подтверждён'],
     'warp proxy' => ['en' => 'SOCKS unavailable', 'ru' => 'SOCKS недоступен'],
     'warp domain' => ['en' => 'IP check passed, domain check failed', 'ru' => 'По IP работает, по домену ошибка'],
