@@ -170,7 +170,7 @@ trait BotTelegram
         $r = $this->request('getUpdates', [
             'offset'          => $offset,
             'limit'           => 3,
-            'timeout'         => 5,
+            'timeout'         => $this->ocPending ? 1 : 5,
             // explicit: without it Telegram keeps the list from an
             // earlier webhook or bot on this token, which may leave out
             // button presses (callback_query)
@@ -179,8 +179,14 @@ trait BotTelegram
         // the loop is alive: healthcheck and scripts/supervise.sh read it
         @touch('/tmp/heartbeat');
         $debug = $this->debugOn();
+        $this->reapWarpWorker();
+        $this->refreshWarpStart();
         $this->deleteDue();
         $this->menuAfterHost();
+        if ($this->ocPending && $this->ocPending['until'] <= time()) {
+            $this->input = ['chat' => $this->ocPending['chat'], 'from' => $this->ocPending['chat']];
+            $this->refreshOcButton($this->ocPending['chat'], 0);
+        }
         if (empty($this->time_warp_profile) || time() - $this->time_warp_profile > 600) {
             $this->time_warp_profile = time();
             $this->syncWarpProfile();
@@ -352,10 +358,17 @@ trait BotTelegram
         if (!empty($extra)) {
             $data['reply_markup'] = json_encode($extra);
         }
-        if ($this->ocPending && $this->ocPending[0] === (int) $chat && $this->ocPending[1] === (int) $message_id) {
-            $this->ocPending = null;
+        $result = $this->request('editMessageText', $data);
+        if (!empty($result['ok']) && $this->warpStarting && $this->warpStarting['chat'] === $chat
+            && $this->warpStarting['message_id'] === $message_id && ($button[0][0]['callback_data'] ?? '') !== '/warpPower stop') {
+            $this->warpStarting = null;
         }
-        return $this->request('editMessageText', $data);
+        if (!empty($result['ok']) && $this->ocPending && $this->ocPending['chat'] === (int) $chat
+            && $this->ocPending['id'] === (int) $message_id && ($button[0][0]['callback_data'] ?? '') !== '/ocPower start'
+            && ($button[0][0]['callback_data'] ?? '') !== '/ocPower stop') {
+            $this->ocPending['id'] = 0;
+        }
+        return $result;
     }
 
     public function answer($callback_id, $textNotify = false, $notify = false)

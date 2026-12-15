@@ -10,13 +10,16 @@
 umask 077
 f=$1
 if awk '
+    { sub(/\r$/, ""); sub(/^[ \t]+/, "") }
+    /^PersistentKeepalive[ \t]*=/ { keepalive = 1 }
+    /^\[Peer\]$/ { peer = 1 }
     /^(Address|AllowedIPs)[ \t]*=/ {
         key = $0; sub(/[ \t]*=.*/, "", key)
         val = $0; sub(/^[^=]*=[ \t]*/, "", val)
         n = split(val, a, /[ \t]*,[ \t]*/)
         out = ""
         for (i = 1; i <= n; i++) {
-            if (a[i] != "" && a[i] !~ /:/) {
+            if (a[i] ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+(\/[0-9]+)?$/) {
                 out = out (out == "" ? "" : ", ") a[i]
             }
         }
@@ -28,7 +31,10 @@ if awk '
     }
     /^DNS[ \t]*=/ { next }
     { print }
-    END { exit !(seen["Address"] && seen["AllowedIPs"]) }
+    END {
+        if (!peer || !seen["Address"] || !seen["AllowedIPs"]) exit 1
+        if (!keepalive) print "PersistentKeepalive = 25"
+    }
 ' "$f" > "$f.tmp"; then
     mv "$f.tmp" "$f"
 else

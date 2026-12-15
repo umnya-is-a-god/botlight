@@ -551,6 +551,9 @@ class Bot
             case preg_match('~^/domain$~', $this->input['callback'], $m):
                 $this->domain();
                 break;
+            case preg_match('~^/warpPower (start|stop)$~', $this->input['callback'], $m):
+                $this->warpPower($m[1]);
+                break;
             case preg_match('~^/warpCheck$~', $this->input['callback']):
                 $this->checkWarpStatus(true);
                 $this->warp();

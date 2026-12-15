@@ -146,36 +146,57 @@ trait BotOpenconnect
         if (!$this->mainAdminOnly()) {
             return;
         }
+        if (($this->ocPending['until'] ?? 0) > time() || trim((string) @file_get_contents('/update/pipe')) !== '') {
+            return $this->answer($this->input['callback_id'], 'Busy', true);
+        }
         $start = $action === 'start';
         if ($start !== $this->ocDisabled()) {
             return $this->menu('oc');
         }
-        if (($this->ocPending[2] ?? 0) > time() || trim((string) @file_get_contents('/update/pipe')) !== '') {
-            return $this->answer($this->input['callback_id'], 'Busy', true);
-        }
+        $chat = (int) $this->input['chat'];
+        $id = (int) $this->input['message_id'];
         $this->hostCommand($start ? '5' : '4', null);
-        $this->ocPending = [(int) $this->input['chat'], (int) $this->input['message_id'], time() + 60];
+        // Show the requested switch position immediately. The host can
+        // reject it, in which case we restore the actual position below.
+        $this->ocPending = ['chat' => $chat, 'id' => $id, 'until' => time() + 60, 'shown' => null];
+        if ($this->editOcSwitch($chat, $id, !$start)) {
+            $this->ocPending['shown'] = !$start;
+        }
+    }
+
+    private function editOcSwitch(int $chat, int $id, bool $disabled): bool
+    {
+        $menu = $this->ocMenu($disabled);
+        $r = $this->request('editMessageReplyMarkup', [
+            'chat_id' => $chat,
+            'message_id' => $id,
+            'reply_markup' => json_encode(['inline_keyboard' => $menu['data']]),
+        ]);
+        if (empty($r['ok']) && !str_contains($r['description'] ?? '', 'message is not modified')) {
+            // Retry on the same message, never send a second menu.
+            $r = $this->update($chat, $id, $menu['text'], $menu['data']);
+        }
+        return !empty($r['ok']) || str_contains($r['description'] ?? '', 'message is not modified');
     }
 
     public function refreshOcButton(int $chat, int $id): void
     {
-        if (!$this->ocPending || $this->ocPending[0] !== $chat || $this->ocPending[1] !== $id) {
+        $pending = $this->ocPending;
+        if (!$pending || $pending['chat'] !== $chat || ($id && $pending['id'] && $pending['id'] !== $id)) {
             return;
         }
         $this->ocPending = null;
-        $this->request('editMessageReplyMarkup', [
-            'chat_id' => $chat,
-            'message_id' => $id,
-            'reply_markup' => json_encode(['inline_keyboard' => $this->ocMenu()['data']]),
-        ]);
+        $actual = $this->ocDisabled();
+        if ($pending['shown'] !== $actual && $pending['id']) {
+            $this->editOcSwitch($chat, $pending['id'], $actual);
+        }
     }
 
-    public function ocMenu()
+    public function ocMenu(?bool $disabled = null)
     {
-        $pac    = $this->getPacConf();
         $domain = $this->getDomain();
         $text[] = $this->i18n('Menu') . ' -> ' . $this->i18n('ocserv');
-        $disabled = $this->ocDisabled();
+        $disabled ??= $this->ocDisabled();
         $data = [];
         if ($this->isMainAdmin()) {
             $data[] = [[

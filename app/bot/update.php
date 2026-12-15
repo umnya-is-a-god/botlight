@@ -317,10 +317,10 @@ trait BotUpdate
             return;
         }
         if ($m[2] === 'oc') {
+            $this->refreshOcButton((int) $m[1], (int) ($m[3] ?? 0));
             $this->setUpstreamDomainOcserv($this->getPacConf()['domain'] ?? '');
             $this->time_status = 0;
             $this->statusCache();
-            $this->refreshOcButton((int) $m[1], (int) ($m[3] ?? 0));
             return;
         }
         $this->menu($m[2]);

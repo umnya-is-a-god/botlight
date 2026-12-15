@@ -202,7 +202,7 @@ trait BotMenu
                                 'callback_data' => "/menu adguard",
                             ],
                             [
-                                'text'          => $this->i18n('pac') . ' · ' . count($conf['includelist'] ?? []),
+                                'text'          => $this->i18n('pac'),
                                 'callback_data' => "/pacMenu 0",
                             ],
                         ],

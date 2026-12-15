@@ -341,7 +341,7 @@ trait BotLists
                     mb_stripos((string) idn_to_utf8((string) $key), $query) !== false, ARRAY_FILTER_USE_KEY);
             }
             $search = [[
-                'text' => '🔍 ' . ($query === '' ? $this->i18n('pac search') : mb_strimwidth($query, 0, 32, '…') . ' (' . count($domains) . ')'),
+                'text' => '🔍 ' . ($query === '' ? $this->i18n('pac search') : mb_strimwidth($query, 0, 32, '…')) . ' (' . count($domains) . ')',
                 'callback_data' => '/pacSearch',
             ]];
             if ($query !== '') {

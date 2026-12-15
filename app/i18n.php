@@ -1,9 +1,24 @@
 <?php
 
 $i = [
+    'warp power failed' => ['en' => 'Could not change WARP state', 'ru' => 'Не удалось переключить WARP'],
+    'warp disabled' => ['en' => 'WARP is disabled. Its routes are blocked.', 'ru' => 'WARP выключен. Трафик через него заблокирован.'],
+    'warp starting' => ['en' => 'Starting WARP…', 'ru' => 'Запуск WARP…'],
+    'warp busy' => ['en' => 'Registration already in progress', 'ru' => 'Регистрация уже идёт'],
+    'warp register' => ['en' => 'Registering', 'ru' => 'Регистрация'],
+    'warp switch' => ['en' => 'Starting tunnel', 'ru' => 'Запуск туннеля'],
+    'warp probe' => ['en' => 'Checking tunnel and SOCKS', 'ru' => 'Проверка туннеля и SOCKS'],
+    'warp failed' => ['en' => 'Registration failed.', 'ru' => 'Ошибка перерегистрации.'],
+    'warp socks failed' => ['en' => 'New profile failed the SOCKS check.', 'ru' => 'Новый профиль не прошёл проверку SOCKS.'],
+    'warp restored' => ['en' => 'Previous profile restored.', 'ru' => 'Возвращён прежний профиль.'],
+    'warp rollback failed' => ['en' => 'Previous profile unavailable.', 'ru' => 'Не удалось запустить прежний профиль.'],
     'warp check' => ['en' => 'Check WARP', 'ru' => 'Проверить WARP'],
     'warp stale' => ['en' => 'No recent check', 'ru' => 'Нет свежей проверки'],
     'warp inactive' => ['en' => 'Cloudflare did not confirm WARP', 'ru' => 'Cloudflare не подтвердил WARP'],
+    'warp profile' => ['en' => 'Could not start the IPv4 profile', 'ru' => 'Не удалось запустить профиль IPv4'],
+    'warp route' => ['en' => 'Missing tunnel address or IPv4 route', 'ru' => 'Нет адреса туннеля или маршрута IPv4'],
+    'warp handshake' => ['en' => 'No WireGuard handshake. Retrying.', 'ru' => 'Нет ответа WireGuard. Повторяю подключение.'],
+    'warp egress' => ['en' => 'Tunnel up, WARP exit not confirmed', 'ru' => 'Туннель поднят, выход WARP не подтверждён'],
     'warp proxy' => ['en' => 'SOCKS unavailable', 'ru' => 'SOCKS недоступен'],
     'warp domain' => ['en' => 'IP check passed, domain check failed', 'ru' => 'По IP работает, по домену ошибка'],
     'warp trace' => ['en' => 'No WARP confirmation via SOCKS', 'ru' => 'Через SOCKS нет подтверждения WARP'],
@@ -546,11 +561,11 @@ DNS-over-HTTPS с IP:
         'ru' => 'введите тег outbound, например <code>proxy</code>',
     ],
     'prompt warp'  => [
-        'en' => 'WARP gets a new account and keys (WARP is down for a few seconds). Send:
+        'en' => 'WARP gets a new account and keys (WARP traffic pauses during registration). Send:
 • a WARP+ license key: WARP+ with this key
 • <code>+</code>: keep the current WARP+ key (without a key: plain WARP)
 • <code>-</code>: remove the WARP+ key, plain WARP',
-        'ru' => 'WARP получит новый аккаунт и ключи (WARP отключится на несколько секунд). Отправьте:
+        'ru' => 'WARP получит новый аккаунт и ключи (на время регистрации трафик через WARP приостановится). Отправьте:
 • ключ лицензии WARP+ — WARP+ с этим ключом
 • <code>+</code> — оставить текущий ключ WARP+ (если ключа нет — обычный WARP)
 • <code>-</code> — удалить ключ WARP+, обычный WARP',

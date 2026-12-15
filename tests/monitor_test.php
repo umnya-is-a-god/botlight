@@ -53,8 +53,10 @@ $b->input = ['chat' => 1, 'from' => 1, 'message_id' => 7, 'callback_id' => 1, 'c
 $b->settings += ['oc_domain' => 'vpn', 'domain' => 'example.org', 'adminhash' => 'test'];
 $b->ocOff = false;
 $on = $b->ocMenu();
+$b->reply = ['ok' => true];
 $b->action();
-check('OC one click, no prompt or replacement text', $b->commands === [['4', null]] && !$b->calls);
+check('OC one click shows red before host response', $b->commands === [['4', null]] && count($b->calls) === 1
+    && json_decode($b->calls[0][1]['reply_markup'], true)['inline_keyboard'][0][0]['text'] === '🔴');
 $b->ocOff = true;
 $b->refreshOcButton(1, 7);
 $off = $b->ocMenu();
@@ -64,14 +66,21 @@ check('OC only edits original keyboard', count($b->calls) === 1 && $b->calls[0][
     && $b->calls[0][1]['message_id'] === 7 && json_decode($b->calls[0][1]['reply_markup'], true)['inline_keyboard'] === $off['data']);
 $b->input['callback'] = '/ocPower start';
 $b->action();
+check('OC start immediately shows green', json_decode(end($b->calls)[1]['reply_markup'], true)['inline_keyboard'][0][0]['text'] === '🟢');
+$b->refreshOcButton(1, 7);
+check('OC failure restores red', json_decode(end($b->calls)[1]['reply_markup'], true)['inline_keyboard'][0][0]['text'] === '🔴');
+$b->action();
 $b->update(1, 7, 'other menu');
 $b->refreshOcButton(1, 7);
-check('OC does not reopen after leaving', $b->commands[1] === ['5', null] && count($b->calls) === 2);
+check('OC does not reopen after leaving', $b->commands[1] === ['5', null] && count($b->calls) === 5 && end($b->calls)[0] === 'editMessageText');
+$b->action();
+check('OC receives host completion even after navigation', count($b->commands) === 4);
 $b->input['from'] = 2;
 $b->action();
-check('OC main admin only', count($b->commands) === 2);
+check('OC main admin only', count($b->commands) === 4);
 $b->calls = [];
 $b->input = [];
+$b->reply = [];
 $d = $b::diskCounters([
     '8 0 sda 0 0 1000 0 0 0 1048 0 0 420 0',
     '8 1 sda1 0 0 1000 0 0 0 1048 0 0 420 0',
@@ -178,7 +187,9 @@ $buttons = function () use ($b) {
     return array_column(array_merge(...$rows), 'text', 'callback_data');
 };
 $b->action();
-check('PAC search available', isset($buttons()['/pacSearch']));
+check('PAC search shows total', $buttons()['/pacSearch'] === '🔍 Search (4)');
+$main = array_column(array_merge(...$b->menu(return: true)[1]), 'text', 'callback_data');
+check('no PAC count in main menu', $main['/pacMenu 0'] === 'PAC');
 $b->filterPac('EXAMPLE');
 check('PAC before pagination, includes disabled', $buttons()['/pacSearch'] === '🔍 EXAMPLE (2)' && isset($buttons()['/pacMenu 1'])
     && !isset($buttons()['/deleteAll includelist']));
