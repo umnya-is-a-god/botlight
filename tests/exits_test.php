@@ -36,7 +36,6 @@ class ExitTestBot extends Bot
         $this->changes++;
         return true;
     }
-    public function userXr($i) {}
     public function request($method, $data, $json_header = 0)
     {
         if (isset($data['reply_markup'])) {
@@ -123,6 +122,16 @@ $click = function ($value) use ($b) {
     $b->input['callback'] = $value;
     $b->action();
 };
+foreach (['Reality', 'Websocket', 'xhttp'] as $transport) {
+    $b->pacData['transport'] = $transport;
+    $b->userXr(0);
+    $rows = array_map(fn($row) => array_column($row, 'callback_data'), $b->buttons);
+    check("$transport pairs exit and user stats", $rows[0] === ["/ex u$uid", "/resetXrUser $uid"]);
+    $links = $transport === 'xhttp' ? ["/newSubXr $uid"] : ["/qrXray $uid 2", "/newSubXr $uid"];
+    check("$transport subscription buttons share a row", in_array($links, $rows, true)
+        && !in_array([], $b->buttons, true));
+}
+$b->pacData['transport'] = 'Reality';
 $b->xr['outbounds'][] = $b->parseExit('West_123-ABC', $url);
 $click("/ex u$uid node-West_123-ABC");
 check('mixed-case name can be selected for a user', ($b->xr['inbounds'][0]['settings']['clients'][0]['serverExit'] ?? '') === 'node-West_123-ABC'

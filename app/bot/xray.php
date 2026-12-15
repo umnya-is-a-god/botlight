@@ -1169,15 +1169,15 @@ trait BotXray
         $uid      = $this->xrUid($c);
         $st       = $this->getXrayStats();
         [$download, $upload] = array_map([$this, 'getBytes'], $this->userTraffic($st, $c));
-        $data[] = [[
-            'text' => $this->i18n('exit user') . ' · ' . (match ($this->userExit($c)) {
-                'inherit' => $this->defaultExitLabel($xray),
-                'direct' => $this->getDomain(),
-                default => $this->exitLabel($this->userExit($c), $this->exitNodes($xray)),
-            }),
-            'callback_data' => "/ex u$uid",
-        ]];
-        $data[]   = [
+        $data[] = [
+            [
+                'text' => $this->i18n('exit user') . ' · ' . (match ($this->userExit($c)) {
+                    'inherit' => $this->defaultExitLabel($xray),
+                    'direct' => $this->getDomain(),
+                    default => $this->exitLabel($this->userExit($c), $this->exitNodes($xray)),
+                }),
+                'callback_data' => "/ex u$uid",
+            ],
             [
                 'text'          => $this->i18n('reset stats') . ": ↓$download  ↑$upload",
                 'callback_data' => "/resetXrUser $uid",
@@ -1205,20 +1205,16 @@ trait BotXray
                 'callback_data' => "/templateUser clash $uid",
             ],
         ]));
-        if ($sing) {
-            $data[] = [
-                [
-                    'text'          => $this->i18n('qr singbox'),
-                    'callback_data' => "/qrXray $uid 2",
-                ],
-            ];
-        }
-        $data[] = [
+        $data[] = array_values(array_filter([
+            $sing ? [
+                'text'          => $this->i18n('qr singbox'),
+                'callback_data' => "/qrXray $uid 2",
+            ] : null,
             [
                 'text'          => $this->i18n('new subscription link'),
                 'callback_data' => "/newSubXr $uid",
             ],
-        ];
+        ]));
         $data[] = [
             [
                 'text'          => $this->i18n('rename'),

@@ -136,6 +136,10 @@ $b->input = ['chat' => 2, 'from' => 2, 'message_id' => 42, 'callback_id' => 1, '
 $b->settings['domain'] = 'vpn.example.org';
 $settings = $b->configMenu();
 $rows = $settings['data'];
+$callbacks = array_map(fn($row) => array_column($row, 'callback_data'), $rows);
+check('automation controls share a row', in_array(['/backup', '/autoupdate', '/switchMonthlyStats'], $callbacks, true));
+$html = is_file(BOT_DATA . '/www/override.html') ? ['/addOverrideHtml', '/delOverrideHtml'] : ['/addOverrideHtml'];
+check('cover page controls share a row', in_array($html, $callbacks, true));
 check('version and branch only above domains in Settings', str_starts_with($settings['text'], "v1.2.3 dev\n<blockquote>\nDomains:")
     && !str_contains($b->menu(return: true)[0], 'v1.2.3 dev'));
 unset($b->settings['domain']);
