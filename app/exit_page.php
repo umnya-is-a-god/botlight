@@ -143,14 +143,15 @@ function showInventory({nodes, revision: nextRevision}) {
     main.hidden = false;
     refresh.hidden = true;
 }
-async function post(action, name, input) {
+async function post(action, {name, input, timeout = 50000} = {}) {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 50000);
+    const timer = setTimeout(() => controller.abort(), timeout);
     try {
         const response = await fetch(location.pathname, {
             method:'POST', headers:{'Content-Type':'application/json'}, redirect:'error', credentials:'omit', cache:'no-store',
             signal:controller.signal, body:JSON.stringify({action, name, input, revision, initData})
         });
+        if (response.status === 401 || response.status === 403) return {error:'denied'};
         const result = await response.json();
         if (result?.error) return result;
         if (response.ok && typeof result?.revision === 'string' && result.revision &&
@@ -158,6 +159,7 @@ async function post(action, name, input) {
                 ['vless', 'wireguard'].includes(node.protocol) && typeof node.used === 'boolean')) {
             return result;
         }
+        if (action === 'list' && response.ok) return {error:'failed'};
     } catch {
         // A request can reach the server even when its reply is lost.
     } finally {
@@ -165,9 +167,21 @@ async function post(action, name, input) {
     }
     return {error:'offline'};
 }
-// A read is safe while a write is pending. Never send the import again.
-async function readList() {
-    const result = await post('list');
+// A lost write reply and the first read can both hit the same outage.
+// Retry only reads, within one time budget, without resending the import.
+async function readList(recover = false) {
+    const deadline = Date.now() + 20000;
+    const read = () => post('list', {timeout: recover ? Math.min(6000, deadline - Date.now()) : 50000});
+    let result = await read();
+    if (recover) {
+        for (const delay of [500, 1500, 3000, 5000, 6000]) {
+            if (result.error !== 'offline' || Date.now() + delay >= deadline) break;
+            setStatus(text('Reconnecting to refresh the list…', 'Восстанавливаю связь, чтобы обновить список…'));
+            await new Promise(resolve => setTimeout(resolve, delay));
+            if (Date.now() >= deadline) break;
+            result = await read();
+        }
+    }
     if (result.error) {
         const denied = result.error === 'denied';
         if (denied) main.hidden = true;
@@ -209,15 +223,21 @@ async function request(action, name = '') {
             input = selected ? await selected.text().catch(() => '') : source.value.trim();
             if (!input) return setStatus(errors.invalid, true);
         }
-        const result = await post(action, name, input);
+        const result = await post(action, {name, input});
         if (result.error === 'stale' || result.error === 'offline') {
-            const nodes = await readList();
+            setStatus(text('Refreshing the node list…', 'Обновляю список нод…'));
+            const nodes = await readList(true);
             if (!nodes) return;
+            const present = nodes.some(node => node.name === name);
             if (result.error === 'offline') {
+                if (action === 'remove') {
+                    if (!present) return setStatus(text('List refreshed. No node named “' + name + '” is listed.', 'Список обновлён. Ноды «' + name + '» в нём нет.'));
+                    return setStatus(text('Removal not confirmed. “' + name + '” is still listed.', 'Удаление не подтверждено. Нода «' + name + '» осталась в списке.'), true);
+                }
                 return setStatus(text('List refreshed. The operation could not be confirmed.', 'Список обновлён. Результат операции не подтверждён.'), true);
             }
             if (action === 'add') {
-                if (nodes.some(node => node.name === name)) {
+                if (present) {
                     return setStatus(text('List refreshed. A node with this name already exists.', 'Список обновлён. Нода с таким именем уже есть.'), true);
                 }
                 keepInput = true;
@@ -254,6 +274,7 @@ const ready = JSON.stringify({eventType:'web_app_ready', eventData:{}});
 if (window.TelegramWebviewProxy) window.TelegramWebviewProxy.postEvent('web_app_ready', '{}');
 else if (window.parent !== window) window.parent.postMessage(ready, 'https://web.telegram.org');
 else if (window.external && window.external.notify) window.external.notify(ready);
+edit();
 request('list');
 </script>
 </body></html>

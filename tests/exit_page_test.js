@@ -24,7 +24,9 @@ async function openPage(lang) {
     };
     const replies = [inventory('r0', [])], sent = [];
     const app = {
-        URLSearchParams, AbortController, setTimeout, clearTimeout,
+        URLSearchParams, AbortController,
+        // Run retry delays on the next tick. A completed fetch cancels its timeout.
+        setTimeout: fn => setImmediate(fn), clearTimeout: clearImmediate,
         location: {hash: '#tgWebAppData=test', pathname: '/exits'},
         document: {documentElement: {lang}, querySelector: get, getElementById: get,
             createElement: element, createDocumentFragment: element},
@@ -40,18 +42,20 @@ async function openPage(lang) {
     vm.runInNewContext(script, app);
     await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual(sent.map(r => r.action), ['list']);
+    assert.ok(get('save').textContent);
 
     return async (action, name, revision, responses, names, message) => {
         sent.length = 0;
         replies.push(...responses);
         get('source').value = 'test import';
         await app.request(action, name);
-        assert.deepEqual(sent.map(r => r.action), responses.length === 2 ? [action, 'list'] : [action]);
+        assert.deepEqual(sent.map(r => r.action), responses.map((_, i) => i ? 'list' : action));
         assert.equal(sent[0].revision, revision);
-        if (sent[1]) assert.ok(!sent[1].input && !sent[1].name);
+        for (const read of sent.slice(1)) assert.ok(!read.input && !read.name);
         const rows = get('nodes').children.filter(row => row.className === 'node');
         assert.deepEqual(rows.map(row => row.children[0].textContent), names.map(n => n + ' · VLESS'));
         assert.equal(get('status').textContent, message);
+        return get('refresh').hidden;
     };
 }
 
@@ -75,4 +79,23 @@ test('stale or lost replies cause one read and no second write or success messag
     await run('remove', 'de', 'r3', [{error:'offline'}, {revision:'bad', nodes:[null]}], ['de'],
         'Could not refresh the node list.');
     await run('remove', 'de', 'r3', [{error:'failed'}], ['de'], 'Could not apply the configuration.');
+});
+
+test('lost removal and read replies recover without a second removal', async () => {
+    const run = await openPage('ru');
+    await run('add', 'de', 'r0', [inventory('r1', ['de'])], ['de'], 'Нода сохранена');
+    assert.ok(await run('remove', 'de', 'r1', [null, {error:'offline'}, null, inventory('r2', [])], [],
+        'Список обновлён. Ноды «de» в нём нет.'));
+    await run('add', 'de', 'r2', [inventory('r3', ['de'])], ['de'], 'Нода сохранена');
+    await run('remove', 'de', 'r3', [null, inventory('r3', ['de'])], ['de'],
+        'Удаление не подтверждено. Нода «de» осталась в списке.');
+});
+
+test('outage preserves the last list and revision for manual refresh, denial stops retries', async () => {
+    const run = await openPage('en');
+    await run('add', 'de', 'r0', [inventory('r1', ['de'])], ['de'], 'Node saved');
+    assert.equal(await run('remove', 'de', 'r1', Array(7).fill(null), ['de'], 'Could not refresh the node list.'), false);
+    assert.ok(await run('list', '', 'r1', [inventory('r2', [])], [], ''));
+    await run('add', 'it', 'r2', [null, null, {error:'denied'}], [],
+        'Open this screen from the main administrator’s private chat.');
 });
