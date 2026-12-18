@@ -55,6 +55,8 @@ jobs:
           bash tests/image_inputs_test.sh
       - name: Mini App sign-in
         run: php tests/webapp_auth_test.php
+      - name: Mini App exit nodes
+        run: node --test tests/exit_page_test.js
       - name: admins
         run: |
           php tests/auth_test.php

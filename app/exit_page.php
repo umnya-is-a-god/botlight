@@ -43,6 +43,7 @@ dialog::backdrop{background:#0007}
 <body>
 <h1><?= htmlspecialchars($bot->i18n('exit nodes')) ?></h1>
 <p id="status" role="status" aria-live="polite">…</p>
+<button id="refresh" hidden></button>
 <main hidden>
 <form autocomplete="off">
 <h2 id="heading"></h2>
@@ -73,19 +74,22 @@ const errors = {
     invalid: text('Check the name and VLESS link or single-peer WireGuard profile.', 'Проверьте имя и ссылку VLESS или профиль WireGuard с одним пиром.'),
     used: text('Reassign the node before removal.', 'Сначала снимите назначения этой ноды.'),
     duplicate: text('Name already taken. Use Replace.', 'Имя занято. Используйте «Заменить».'),
-    stale: text('The list changed. Reopen this screen.', 'Список изменился. Откройте экран заново.'),
-    offline: text('No response. Reopen to check the list before retrying.', 'Нет ответа. Откройте список заново перед повторной попыткой.'),
-    failed: text('Could not apply the configuration. Check Xray.', 'Не удалось применить настройки. Проверьте Xray.')
+    missing: text('Node not found.', 'Нода не найдена.'),
+    refresh: text('Could not refresh the node list.', 'Не удалось обновить список нод.'),
+    failed: text('Could not apply the configuration.', 'Не удалось применить настройки.')
 };
+const refresh = byId('refresh');
+refresh.textContent = text('Refresh list', 'Обновить список');
+refresh.onclick = () => request('list');
 byId('nameLabel').textContent = text('Node name', 'Имя ноды');
 byId('hint').textContent = text('Start with a letter. Up to 12 characters (A–Z, a–z, 0–9, _ or -).', 'До 12 знаков (A–Z, a–z, 0–9, _ и -). Начните с буквы.');
 byId('sourceLabel').textContent = text('VLESS link or WireGuard profile', 'Ссылка VLESS или профиль WireGuard');
 byId('fileLabel').textContent = text('Or choose a .conf file', 'Или выберите файл .conf');
 byId('listTitle').textContent = text('Saved nodes', 'Сохранённые ноды');
-byId('notice').textContent = text('Saving briefly restarts Xray. Assign the exit in Vless. Names used in domain or subnet rules appear in subscriptions.', 'При сохранении Xray перезапустится. Назначьте выход в Vless. Имена нод из правил для доменов и подсетей видны в подписках.');
+byId('notice').textContent = text('Saving may interrupt active connections. Assign the exit in Vless. Names used in domain or subnet rules appear in subscriptions.', 'При сохранении активные соединения могут прерваться. Назначьте выход в Vless. Имена нод из правил для доменов и подсетей видны в подписках.');
 byId('cancel').textContent = byId('no').textContent = text('Cancel', 'Отмена');
 let revision = '', editing = '', pending = false;
-function status(message, error = false) {
+function setStatus(message, error = false) {
     byId('status').textContent = message;
     byId('status').classList.toggle('error', error);
 }
@@ -100,15 +104,14 @@ function edit(name = '') {
 }
 function confirmAction(label, name, apply) {
     byId('question').textContent = label + ' · ' + name + '?';
-    byId('warning').textContent = text('Xray will restart. Active connections may close.', 'Xray перезапустится. Активные соединения могут прерваться.');
+    byId('warning').textContent = text('Active connections may close.', 'Активные соединения могут прерваться.');
     byId('yes').textContent = label;
     byId('yes').onclick = () => { dialog.close(); apply(); };
     dialog.showModal();
 }
-function render(nodes) {
-    const list = byId('nodes');
-    list.replaceChildren();
-    if (!nodes.length) list.textContent = text('No nodes yet', 'Нод пока нет');
+function showInventory({nodes, revision: nextRevision}) {
+    const list = document.createDocumentFragment();
+    if (!nodes.length) list.append(text('No nodes yet', 'Нод пока нет'));
     for (const {name, protocol, used} of nodes) {
         const row = document.createElement('div'), label = document.createElement('strong');
         row.className = 'node';
@@ -135,49 +138,105 @@ function render(nodes) {
         row.append(actions);
         list.append(row);
     }
+    byId('nodes').replaceChildren(list);
+    revision = nextRevision;
+    main.hidden = false;
+    refresh.hidden = true;
+}
+async function post(action, name, input) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 50000);
+    try {
+        const response = await fetch(location.pathname, {
+            method:'POST', headers:{'Content-Type':'application/json'}, redirect:'error', credentials:'omit', cache:'no-store',
+            signal:controller.signal, body:JSON.stringify({action, name, input, revision, initData})
+        });
+        const result = await response.json();
+        if (result?.error) return result;
+        if (response.ok && typeof result?.revision === 'string' && result.revision &&
+            Array.isArray(result.nodes) && result.nodes.every(node => typeof node?.name === 'string' &&
+                ['vless', 'wireguard'].includes(node.protocol) && typeof node.used === 'boolean')) {
+            return result;
+        }
+    } catch {
+        // A request can reach the server even when its reply is lost.
+    } finally {
+        clearTimeout(timer);
+    }
+    return {error:'offline'};
+}
+// A read is safe while a write is pending. Never send the import again.
+async function readList() {
+    const result = await post('list');
+    if (result.error) {
+        const denied = result.error === 'denied';
+        if (denied) main.hidden = true;
+        refresh.hidden = denied;
+        setStatus(denied ? errors.denied : errors.refresh, true);
+        return null;
+    }
+    showInventory(result);
+    if (editing && !result.nodes.some(node => node.name === editing)) edit();
+    setStatus('');
+    return result.nodes;
+}
+function showSuccess(action, state) {
+    const message = action === 'remove' ? text('Node removed', 'Нода удалена') : text('Node saved', 'Нода сохранена');
+    if (state === 'running' || state === 'idle') return setStatus(message);
+    const warning = state === 'blocked'
+        ? text('Xray failed to start: blocked by the firewall', 'Xray не запустился: запуск заблокирован сетевым фильтром')
+        : text('Xray startup was not confirmed', 'Запуск Xray не подтверждён');
+    setStatus(message + '. ' + warning, true);
 }
 async function request(action, name = '') {
     if (pending) return;
-    if (!initData) return status(errors.denied, true);
+    if (!initData) return setStatus(errors.denied, true);
     pending = true;
     main.inert = true;
-    status(action === 'list' ? '…' : text('Applying…', 'Применяю…'));
+    refresh.hidden = true;
+    setStatus(action === 'list' ? '…' : text('Applying…', 'Применяю…'));
     window.scrollTo(0,0);
+    let keepInput = false;
     try {
+        if (action === 'list') {
+            await readList();
+            return;
+        }
         let input = '';
         if (action === 'add' || action === 'replace') {
             const selected = file.files[0];
-            if (selected && selected.size > 32768) return status(errors.invalid, true);
-            input = selected ? await selected.text() : source.value.trim();
-            if (!input) return status(errors.invalid, true);
+            if (selected && selected.size > 32768) return setStatus(errors.invalid, true);
+            input = selected ? await selected.text().catch(() => '') : source.value.trim();
+            if (!input) return setStatus(errors.invalid, true);
         }
-        const response = await fetch(location.pathname, {
-            method:'POST', headers:{'Content-Type':'application/json'}, redirect:'error', credentials:'omit', cache:'no-store',
-            body:JSON.stringify({action, name, input, revision, initData})
-        });
-        const result = await response.json();
+        const result = await post(action, name, input);
+        if (result.error === 'stale' || result.error === 'offline') {
+            const nodes = await readList();
+            if (!nodes) return;
+            if (result.error === 'offline') {
+                return setStatus(text('List refreshed. The operation could not be confirmed.', 'Список обновлён. Результат операции не подтверждён.'), true);
+            }
+            if (action === 'add') {
+                if (nodes.some(node => node.name === name)) {
+                    return setStatus(text('List refreshed. A node with this name already exists.', 'Список обновлён. Нода с таким именем уже есть.'), true);
+                }
+                keepInput = true;
+                return setStatus(text('List refreshed. Node not added', 'Список обновлён. Нода не добавлена'), true);
+            }
+            return setStatus(text('List refreshed. Changes were not applied.', 'Список обновлён. Изменения не применены.'), true);
+        }
         if (result.error) {
             if (result.error === 'denied') main.hidden = true;
-            return status(errors[result.error] || errors.failed, true);
+            return setStatus(errors[result.error] || errors.failed, true);
         }
-        revision = result.revision;
-        render(result.nodes);
+        showInventory(result);
         edit();
-        main.hidden = false;
-        const runtime = {
-            running: text('Xray running', 'Xray запущен'),
-            idle: text('Xray idle, no users', 'Xray выключен, нет пользователей'),
-            blocked: text('Xray blocked by firewall', 'Запуск Xray заблокирован сетевым фильтром'),
-            unknown: text('Xray status unknown', 'Статус Xray неизвестен')
-        };
-        const saved = action === 'remove' ? text('Removed', 'Удалено') : text('Saved', 'Сохранено');
-        status(action === 'list' ? '' : name + ' · ' + saved + ' · ' + (runtime[result.xray] || runtime.unknown),
-            result.xray === 'blocked' || result.xray === 'unknown');
-    } catch {
-        status(errors.offline, true);
+        showSuccess(action, result.xray);
     } finally {
-        source.value = file.value = '';
-        source.required = true;
+        if (!keepInput) {
+            source.value = file.value = '';
+            source.required = true;
+        }
         pending = main.inert = false;
     }
 }

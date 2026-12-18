@@ -1,0 +1,78 @@
+// Exercise the inline Mini App script with queued server replies, without
+// Telegram, real credentials or an Xray restart.
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const {test} = require('node:test');
+
+const page = fs.readFileSync(__dirname + '/../app/exit_page.php', 'utf8');
+const script = page.match(/<script nonce="[^"]*">([\s\S]*?)<\/script>/)[1];
+const inventory = (revision, names, xray = 'running') => ({
+    revision, xray, nodes: names.map(name => ({name, protocol: 'vless', used: false})),
+});
+
+async function openPage(lang) {
+    const element = () => ({
+        files: [], children: [], classList: {toggle() {}}, reset() {},
+        append(child) { this.children.push(child); },
+        replaceChildren(fragment) { this.children = fragment.children; },
+    });
+    const elements = new Map();
+    const get = key => {
+        if (!elements.has(key)) elements.set(key, element());
+        return elements.get(key);
+    };
+    const replies = [inventory('r0', [])], sent = [];
+    const app = {
+        URLSearchParams, AbortController, setTimeout, clearTimeout,
+        location: {hash: '#tgWebAppData=test', pathname: '/exits'},
+        document: {documentElement: {lang}, querySelector: get, getElementById: get,
+            createElement: element, createDocumentFragment: element},
+        addEventListener() {}, scrollTo() {},
+        async fetch(url, options) {
+            sent.push(JSON.parse(options.body));
+            const result = replies.shift();
+            if (!result) throw new Error('Connection lost');
+            return {ok: true, json: async () => result};
+        },
+    };
+    app.window = app.parent = app;
+    vm.runInNewContext(script, app);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(sent.map(r => r.action), ['list']);
+
+    return async (action, name, revision, responses, names, message) => {
+        sent.length = 0;
+        replies.push(...responses);
+        get('source').value = 'test import';
+        await app.request(action, name);
+        assert.deepEqual(sent.map(r => r.action), responses.length === 2 ? [action, 'list'] : [action]);
+        assert.equal(sent[0].revision, revision);
+        if (sent[1]) assert.ok(!sent[1].input && !sent[1].name);
+        const rows = get('nodes').children.filter(row => row.className === 'node');
+        assert.deepEqual(rows.map(row => row.children[0].textContent), names.map(n => n + ' · VLESS'));
+        assert.equal(get('status').textContent, message);
+    };
+}
+
+test('confirmed changes use the returned list and revision, with warnings only for startup problems', async () => {
+    const run = await openPage('ru');
+    await run('add', 'de', 'r0', [inventory('r1', ['de'])], ['de'], 'Нода сохранена');
+    await run('replace', 'de', 'r1', [inventory('r2', ['de'], 'idle')], ['de'], 'Нода сохранена');
+    await run('remove', 'de', 'r2', [inventory('r3', [])], [], 'Нода удалена');
+    await run('add', 'it', 'r3', [inventory('r4', ['it'], 'blocked')], ['it'],
+        'Нода сохранена. Xray не запустился: запуск заблокирован сетевым фильтром');
+    await run('remove', 'it', 'r4', [inventory('r5', [], 'unknown')], [], 'Нода удалена. Запуск Xray не подтверждён');
+});
+
+test('stale or lost replies cause one read and no second write or success message', async () => {
+    const run = await openPage('en');
+    await run('add', 'de', 'r0', [{error:'stale'}, inventory('r1', ['it'])], ['it'], 'List refreshed. Node not added');
+    await run('add', 'de', 'r1', [{error:'stale'}, inventory('r2', ['de'])], ['de'],
+        'List refreshed. A node with this name already exists.');
+    await run('replace', 'de', 'r2', [null, inventory('r3', ['de'])], ['de'],
+        'List refreshed. The operation could not be confirmed.');
+    await run('remove', 'de', 'r3', [{error:'offline'}, {revision:'bad', nodes:[null]}], ['de'],
+        'Could not refresh the node list.');
+    await run('remove', 'de', 'r3', [{error:'failed'}], ['de'], 'Could not apply the configuration.');
+});
