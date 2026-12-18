@@ -418,9 +418,27 @@ trait BotAdguard
         $domain = $this->getDomain();
         $admin = $this->getAdminHash();
         $clientId = $this->getPacConf()['adguardkey'] ?? '';
-        $allowed = !empty($this->getAdguard()['dns']['allowed_clients']);
+        $ad = $this->getAdguard();
+        $allowed = $ad['dns']['allowed_clients'] ?? [];
+        $count = count($allowed);
+        $text = [$this->i18n('Menu') . ' -> ' . $this->i18n('ad_title')];
+        if ($this->nginxGetTypeCert() && !empty($ad['tls']['enabled'])) {
+            $off = $this->i18n('off') . ' ' . $this->i18n('port off');
+            $doh = "https://$domain/dns-query" . $this->getHashBot() . ($clientId !== '' ? "/$clientId" : '');
+            $dot = 'tls://' . ($clientId !== '' ? "$clientId." : '') . $domain;
+            $https = ($ad['tls']['port_https'] ?? 443) === 443;
+            $tls = $this->portSwitches()['ad'] && ($ad['tls']['port_dns_over_tls'] ?? 853) === 853;
+            if ($this->ip && ($https || $tls)) {
+                $text[] = "IP  <code>{$this->ip}</code>";
+            }
+            $text[] = 'DoH (443)  ' . ($https ? '<code>' . htmlspecialchars($doh) . '</code>' : $off);
+            $text[] = 'DoT (853)  ' . ($tls ? '<code>' . htmlspecialchars($dot) . '</code>' : $off);
+            if (($https || $tls) && $allowed && !in_array($clientId, $allowed, true)) {
+                $text[] = $this->i18n('adguard client required');
+            }
+        }
         return [
-            'text' => $this->i18n('Menu') . ' -> ' . $this->i18n('ad_title'),
+            'text' => implode("\n", $text),
             'data' => [
                 [['text' => $this->i18n('web panel'), 'web_app' => ['url' => "https://$domain/webapp$admin/"]]],
                 [
@@ -432,7 +450,7 @@ trait BotAdguard
                     ['text' => $this->i18n('reset settings'), 'callback_data' => '/adguardreset'],
                 ],
                 [[
-                    'text' => $this->i18n('allowed clients') . ' ' . $this->i18n($allowed ? 'on' : 'off'),
+                    'text' => $this->i18n('allowed clients') . " · $count " . $this->i18n($allowed ? 'on' : 'off'),
                     'callback_data' => '/adgAllowed',
                 ]],
                 [['text' => $this->i18n('back'), 'callback_data' => '/menu']],

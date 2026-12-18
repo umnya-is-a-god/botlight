@@ -81,6 +81,10 @@ $i = [
         'en' => 'allowed clients',
         'ru' => 'разрешённые клиенты',
     ],
+    'adguard client required' => [
+        'en' => 'Outside the allowed networks, use an allowed ClientID.',
+        'ru' => 'Вне разрешённых сетей нужен ClientID из списка разрешённых.',
+    ],
     'new subscription link' => [
         'en' => 'new subscription link',
         'ru' => 'новая ссылка подписки',

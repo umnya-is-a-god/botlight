@@ -14,7 +14,10 @@ class ExitTestBot extends Bot
     public array $pacData = ['hashbot' => 'demo', 'transport' => 'Reality', 'domain' => 'vpn.example.org'];
     public array $buttons = [];
     public array $allowedClients = [];
-    public function getAdguard(): array { return ['dns' => ['allowed_clients' => $this->allowedClients]]; }
+    public bool $dotOpen = false;
+    public array $adTls = ['enabled' => true];
+    public function portSwitches(): array { return ['ad' => $this->dotOpen, 'dnstt' => false]; }
+    public function getAdguard(): array { return ['dns' => ['allowed_clients' => $this->allowedClients], 'tls' => $this->adTls]; }
     public int $changes = 0;
     public bool $reject = false;
     public bool $legacyTemplate = false;
@@ -148,14 +151,28 @@ check('AdGuard has exactly seven controls', array_map(fn($button) => $button['ca
     === [$panel, '/adguardpsswd', '/secrets adguard', '/setAdguardKey', '/adguardreset', '/adgAllowed', '/menu']);
 check('AdGuard ClientID and reset share a row', array_column($ad['data'][2], 'callback_data') === ['/setAdguardKey', '/adguardreset']
     && array_column($ad['data'][3], 'callback_data') === ['/adgAllowed']);
-check('AdGuard no browser link or configured clients', !str_contains($ad['text'], 'https://')
-    && $controls[3]['text'] === 'ClientID' && str_ends_with($controls[5]['text'], $b->i18n('off')));
+check('AdGuard no browser link or configured clients', !str_contains($ad['text'], 'https://') && !str_contains($ad['text'], 'tls://')
+    && $controls[3]['text'] === 'ClientID' && str_ends_with($controls[5]['text'], ' · 0 ' . $b->i18n('off')));
 $b->pacData['letsencrypt'] = 'letsencrypt';
+$b->allowedClients = ['10.10.0.0/24', '10.0.2.0/24', $uid];
+$ad = $b->adguardMenu();
+check('AdGuard DoH without ClientID and closed DoT', str_contains($ad['text'], 'https://vpn.example.org/dns-querydemo</code>')
+    && str_contains($ad['text'], $b->i18n('adguard client required')) && !str_contains($ad['text'], 'tls://')
+    && !str_contains($ad['text'], $b->pacData['adminhash']) && !str_contains($ad['text'], $uid));
+$b->dotOpen = true;
 $b->pacData['adguardkey'] = 'demo';
-$b->allowedClients = ['demo'];
-$controls = array_merge(...$b->adguardMenu()['data']);
+$b->allowedClients[] = 'demo';
+$ad = $b->adguardMenu();
+$controls = array_merge(...$ad['data']);
 check('AdGuard Mini App secrets and active clients', $controls[2]['web_app']['url'] === $panel . 'secrets?s=adguard'
-    && $controls[3]['text'] === 'ClientID: demo' && str_ends_with($controls[5]['text'], $b->i18n('on')));
+    && $controls[3]['text'] === 'ClientID: demo' && str_ends_with($controls[5]['text'], ' · 4 ' . $b->i18n('on')));
+check('AdGuard DNS URLs with ClientID', str_contains($ad['text'], 'https://vpn.example.org/dns-querydemo/demo</code>')
+    && str_contains($ad['text'], 'tls://demo.vpn.example.org</code>') && !str_contains($ad['text'], $b->i18n('adguard client required')));
+$b->adTls['port_dns_over_tls'] = 0;
+check('DoT listener disabled inside AdGuard', !str_contains($b->adguardMenu()['text'], 'tls://'));
+$b->adTls = ['enabled' => false];
+check('No DNS links if AdGuard TLS disabled', !str_contains($b->adguardMenu()['text'], '://'));
+$b->dotOpen = false;
 unset($b->pacData['letsencrypt'], $b->pacData['adguardkey']);
 $old = "camouflage = true\n camouflage_realm = \"old\"\ncamouflage_secret = \"demo\"\n";
 $new = $b->ocservConf($old);
