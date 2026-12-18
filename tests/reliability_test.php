@@ -47,6 +47,13 @@ class ReliabilityBot extends ExitManager
         if ($this->passwordFailed && str_contains($cmd, 'chpasswd')) {
             $rc = 1;
         }
+        if ($service === 'dnstt' && str_contains($cmd, 'passwd -l vpnbot')) {
+            // Run the lock check on a fixture. A failed passwd is only OK
+            // when the account is already locked, as on a fresh Alpine image.
+            $probe = str_replace(['/etc/shadow', 'passwd -l vpnbot'],
+                [escapeshellarg(BOT_DATA . '/dnstt/shadow'), 'false'], $cmd);
+            exec($probe, $output, $rc);
+        }
         if (str_starts_with($cmd, 'dnstt-server -udp')) {
             $this->launched = true;
         }
@@ -130,6 +137,11 @@ $b->retryPendingConfigs();
 check('retry validates and activates candidate', bot_read(BOT_DATA . '/ng/nginx.conf') === 'nginx candidate'
     && !file_exists(BOT_DATA . '/ng/nginx.conf.pending'));
 
+bot_write(BOT_DATA . '/dnstt/shadow', "vpnbot:!:20000:0:99999:7:::\n");
+check('fresh and repeated disabled DNSTT startup', $b->dnsttStart() && $b->dnsttStart() && !$b->launched);
+bot_write(BOT_DATA . '/dnstt/shadow', "vpnbot:unlocked:20000:0:99999:7:::\n");
+check('DNSTT cannot ignore failure to lock an active account', !$b->dnsttStart() && !$b->launched);
+$b->messages = [];
 $b->setSecret('dnsttPassword', 'old-test-password');
 $b->passwordFailed = true;
 $b->setdnsttPassword('new-test-password');

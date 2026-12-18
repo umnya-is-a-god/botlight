@@ -3,6 +3,10 @@
 // DNSTT tunnel: methods of class Bot (app/bot.php)
 trait BotDnstt
 {
+    // BusyBox passwd -l fails if the account is already locked, including
+    // the fresh account created by adduser -D in the DNSTT image.
+    private const DNSTT_LOCK = "grep -q '^vpnbot:[!*]' /etc/shadow || passwd -l vpnbot";
+
     public function dnsttDomain()
     {
         $this->prompt($this->i18n('enter domain'), $this->i18n('enter domain'), 'setdnsttDomain');
@@ -52,7 +56,7 @@ trait BotDnstt
             }
             $enabled = $domain !== '' && $pass !== '' && $this->validHost($domain);
             if (!$enabled) {
-                if (!$run('passwd -l vpnbot')) {
+                if (!$run(self::DNSTT_LOCK)) {
                     return false;
                 }
             } else {
@@ -62,7 +66,7 @@ trait BotDnstt
                 }
                 if (!$run("printf '%s\\n' " . escapeshellarg("vpnbot:$pass") . ' | chpasswd')) {
                     // A previous login must not stay usable after a failed rotation.
-                    $run('passwd -l vpnbot');
+                    $run(self::DNSTT_LOCK);
                     return false;
                 }
             }
