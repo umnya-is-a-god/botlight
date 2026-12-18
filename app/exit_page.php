@@ -89,11 +89,14 @@ byId('listTitle').textContent = text('Saved nodes', 'Сохранённые но
 byId('notice').textContent = text('Saving may interrupt active connections. Assign the exit in Vless. Names used in domain or subnet rules appear in subscriptions.', 'При сохранении активные соединения могут прерваться. Назначьте выход в Vless. Имена нод из правил для доменов и подсетей видны в подписках.');
 byId('cancel').textContent = byId('no').textContent = text('Cancel', 'Отмена');
 let revision = '', editing = '', pending = false;
+// Keep only the name if the automatic list refresh failed after an add.
+let refreshAddName = '';
 function setStatus(message, error = false) {
     byId('status').textContent = message;
     byId('status').classList.toggle('error', error);
 }
 function edit(name = '') {
+    refreshAddName = '';
     form.reset();
     source.required = true;
     editing = alias.value = name;
@@ -101,6 +104,11 @@ function edit(name = '') {
     byId('heading').textContent = name ? replace + ' · ' + name : add;
     byId('save').textContent = name ? replace : add;
     byId('cancel').hidden = !name;
+}
+function showListedAdd(name) {
+    edit();
+    // The list confirms the name, not which request created the node.
+    setStatus(text('“' + name + '” is on the list.', 'Нода «' + name + '» есть в списке.'));
 }
 function confirmAction(label, name, apply) {
     byId('question').textContent = label + ' · ' + name + '?';
@@ -210,12 +218,18 @@ async function request(action, name = '') {
     refresh.hidden = true;
     setStatus(action === 'list' ? '…' : text('Applying…', 'Применяю…'));
     window.scrollTo(0,0);
-    let keepInput = false;
+    let keepInput = action === 'list';
     try {
         if (action === 'list') {
-            await readList();
+            const nodes = await readList();
+            if (nodes && refreshAddName) {
+                if (alias.value === refreshAddName && !source.value && !file.files.length &&
+                    nodes.some(node => node.name === refreshAddName)) showListedAdd(refreshAddName);
+                refreshAddName = '';
+            }
             return;
         }
+        refreshAddName = '';
         let input = '';
         if (action === 'add' || action === 'replace') {
             const selected = file.files[0];
@@ -227,9 +241,13 @@ async function request(action, name = '') {
         if (result.error === 'stale' || result.error === 'offline') {
             setStatus(text('Refreshing the node list…', 'Обновляю список нод…'));
             const nodes = await readList(true);
-            if (!nodes) return;
+            if (!nodes) {
+                if (action === 'add' && !refresh.hidden) refreshAddName = name;
+                return;
+            }
             const present = nodes.some(node => node.name === name);
             if (result.error === 'offline') {
+                if (action === 'add' && present) return showListedAdd(name);
                 if (action === 'remove') {
                     if (!present) return setStatus(text('List refreshed. No node named “' + name + '” is listed.', 'Список обновлён. Ноды «' + name + '» в нём нет.'));
                     return setStatus(text('Removal not confirmed. “' + name + '” is still listed.', 'Удаление не подтверждено. Нода «' + name + '» осталась в списке.'), true);
@@ -238,7 +256,8 @@ async function request(action, name = '') {
             }
             if (action === 'add') {
                 if (present) {
-                    return setStatus(text('List refreshed. A node with this name already exists.', 'Список обновлён. Нода с таким именем уже есть.'), true);
+                    edit();
+                    return setStatus(text('List refreshed. A node with this name already exists.', 'Список обновлён. Нода с таким именем уже есть.'));
                 }
                 keepInput = true;
                 return setStatus(text('List refreshed. Node not added', 'Список обновлён. Нода не добавлена'), true);

@@ -13,7 +13,7 @@ const inventory = (revision, names, xray = 'running') => ({
 
 async function openPage(lang) {
     const element = () => ({
-        files: [], children: [], classList: {toggle() {}}, reset() {},
+        files: [], children: [], classList: {toggle(key, value) { this[key] = value; }}, reset() {},
         append(child) { this.children.push(child); },
         replaceChildren(fragment) { this.children = fragment.children; },
     });
@@ -44,10 +44,11 @@ async function openPage(lang) {
     assert.deepEqual(sent.map(r => r.action), ['list']);
     assert.ok(get('save').textContent);
 
-    return async (action, name, revision, responses, names, message) => {
+    return async (action, name, revision, responses, names, message, expected = {}) => {
         sent.length = 0;
         replies.push(...responses);
-        get('source').value = 'test import';
+        if (action === 'add') get('alias').value = name;
+        if (action === 'add' || action === 'replace') get('source').value = 'test import';
         await app.request(action, name);
         assert.deepEqual(sent.map(r => r.action), responses.map((_, i) => i ? 'list' : action));
         assert.equal(sent[0].revision, revision);
@@ -55,6 +56,9 @@ async function openPage(lang) {
         const rows = get('nodes').children.filter(row => row.className === 'node');
         assert.deepEqual(rows.map(row => row.children[0].textContent), names.map(n => n + ' · VLESS'));
         assert.equal(get('status').textContent, message);
+        if ('error' in expected) assert.equal(get('status').classList.error, expected.error);
+        if ('alias' in expected) assert.equal(get('alias').value, expected.alias);
+        if ('source' in expected) assert.equal(get('source').value, expected.source);
         return get('refresh').hidden;
     };
 }
@@ -71,14 +75,33 @@ test('confirmed changes use the returned list and revision, with warnings only f
 
 test('stale or lost replies cause one read and no second write or success message', async () => {
     const run = await openPage('en');
-    await run('add', 'de', 'r0', [{error:'stale'}, inventory('r1', ['it'])], ['it'], 'List refreshed. Node not added');
+    await run('add', 'de', 'r0', [{error:'stale'}, inventory('r1', ['it'])], ['it'], 'List refreshed. Node not added',
+        {alias:'de', source:'test import', error:true});
     await run('add', 'de', 'r1', [{error:'stale'}, inventory('r2', ['de'])], ['de'],
-        'List refreshed. A node with this name already exists.');
+        'List refreshed. A node with this name already exists.', {alias:'', source:'', error:false});
     await run('replace', 'de', 'r2', [null, inventory('r3', ['de'])], ['de'],
         'List refreshed. The operation could not be confirmed.');
     await run('remove', 'de', 'r3', [{error:'offline'}, {revision:'bad', nodes:[null]}], ['de'],
         'Could not refresh the node list.');
     await run('remove', 'de', 'r3', [{error:'failed'}], ['de'], 'Could not apply the configuration.');
+});
+
+test('a listed name after a lost add reply clears the form without claiming the write succeeded', async () => {
+    const run = await openPage('en');
+    await run('add', 'test_22', 'r0', [null, inventory('r1', ['test_22'])], ['test_22'],
+        '“test_22” is on the list.', {alias:'', source:'', error:false});
+    await run('add', 'test_23', 'r1', [{error:'offline'}, inventory('r1', ['test_22'])], ['test_22'],
+        'List refreshed. The operation could not be confirmed.', {alias:'test_23', error:true});
+    await run('add', 'test_23', 'r1', [inventory('r2', ['test_22', 'test_23'])], ['test_22', 'test_23'],
+        'Node saved', {alias:'', source:'', error:false});
+});
+
+test('a delayed manual refresh can reconcile the submitted name', async () => {
+    const run = await openPage('ru');
+    await run('add', 'de', 'r0', [{error:'offline'}, {error:'failed'}], [],
+        'Не удалось обновить список нод.', {alias:'de', error:true});
+    await run('list', '', 'r0', [inventory('r1', ['de'])], ['de'],
+        'Нода «de» есть в списке.', {alias:'', source:'', error:false});
 });
 
 test('lost removal and read replies recover without a second removal', async () => {
