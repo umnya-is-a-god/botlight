@@ -164,7 +164,15 @@ async function request(action, name = '') {
         render(result.nodes);
         edit();
         main.hidden = false;
-        status(action === 'list' ? '' : name + ' · ' + (action === 'remove' ? text('Removed', 'Удалено') : text('Saved', 'Сохранено')));
+        const runtime = {
+            running: text('Xray running', 'Xray запущен'),
+            idle: text('Xray idle, no users', 'Xray выключен, нет пользователей'),
+            blocked: text('Xray blocked by firewall', 'Запуск Xray заблокирован сетевым фильтром'),
+            unknown: text('Xray status unknown', 'Статус Xray неизвестен')
+        };
+        const saved = action === 'remove' ? text('Removed', 'Удалено') : text('Saved', 'Сохранено');
+        status(action === 'list' ? '' : name + ' · ' + saved + ' · ' + (runtime[result.xray] || runtime.unknown),
+            result.xray === 'blocked' || result.xray === 'unknown');
     } catch {
         status(errors.offline, true);
     } finally {

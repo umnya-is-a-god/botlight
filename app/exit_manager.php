@@ -38,7 +38,7 @@ class ExitManager extends Bot
             return ['error' => 'invalid'];
         }
         $tag = "node-$name";
-        return bot_lock(BOT_DATA . '/xray.stats', function () use ($action, $tag, $node, $revision) {
+        return $this->withXrayLock(function () use ($action, $tag, $node, $revision) {
             $xr = $this->getXray();
             if ($revision !== null && !hash_equals($this->inventory($xr)['revision'], $revision)) {
                 return ['error' => 'stale'];
@@ -59,7 +59,7 @@ class ExitManager extends Bot
             if (!$this->restartXray($xr)) {
                 return ['error' => 'failed'];
             }
-            return $this->inventory($this->getXray());
+            return $this->inventory($this->getXray()) + ['xray' => $this->xrayState];
         });
     }
 

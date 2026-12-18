@@ -59,7 +59,7 @@ for p in $pairs; do
     [ -e "$dst" ] && continue
     [ -f "$src" ] || continue
     tmp="$dst.migrate.$$"
-    if cp -p "$src" "$tmp" && mv "$tmp" "$dst" && cmp -s "$src" "$dst"; then
+    if cp -p "$src" "$tmp" && cmp -s "$src" "$tmp" && mv "$tmp" "$dst"; then
         echo "migrate_data: $src -> $dst"
         if tracked "$src"; then
             # the template again: the state lives in ./data now

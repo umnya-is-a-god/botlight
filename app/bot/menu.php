@@ -339,8 +339,8 @@ trait BotMenu
         $this->syncDeny();
         if (!empty($restart)) {
             // the access log goes off with the limit
-            $this->restartXray($this->getXray());
-            @file_put_contents('/logs/xray', '');
+            $this->withXrayLock(fn() => $this->restartXray($this->getXray()));
+            bot_lock(BOT_DATA . '/logrotate.status', fn() => @file_put_contents('/logs/xray', ''));
         }
         $this->menu('mirror');
     }

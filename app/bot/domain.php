@@ -436,7 +436,7 @@ trait BotDomain
     public function applyUpstream(string $t)
     {
         if ($this->applyConfig(BOT_DATA . '/up/upstream.conf', $t, 'up', 'nginx -t -q -c %s')) {
-            $this->ssh(self::NGINX_UP . ' -s reload 2>&1', 'up');
+            $this->reloadNginx('up');
         }
     }
 
@@ -489,9 +489,21 @@ trait BotDomain
     public function cloakNginx($reload = true)
     {
         $this->writeAdguardInclude($reload);
+        if (!$reload) {
+            // prepare() runs before nginx and Xray. service.php validates
+            // and activates the generated config once their SSH is ready.
+            bot_write(BOT_DATA . '/ng/nginx.conf.pending', $this->nginxConf());
+            return '';
+        }
         if (!$this->applyConfig(BOT_DATA . '/ng/nginx.conf', $this->nginxConf(), 'ng', 'nginx -t -q -c %s')) {
             return '';
         }
+        $this->withXrayLock(fn() => $this->syncXrayPath());
+        return $this->reloadNginx('ng');
+    }
+
+    private function syncXrayPath(): void
+    {
         $h       = $this->getHashBot();
         $x       = $this->getXray();
         $changed = false;
@@ -502,9 +514,10 @@ trait BotDomain
             }
         }
         if ($changed) {
-            $this->restartXray($x, !$reload);
+            if (!$this->restartXray($x) && $this->restoring) {
+                throw new RuntimeException('Xray path rejected');
+            }
         }
-        return $reload ? $this->ssh(self::NGINX_NG . ' -s reload', 'ng') : '';
     }
 
     public function expireCert()

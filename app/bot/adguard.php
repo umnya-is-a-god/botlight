@@ -3,6 +3,8 @@
 // AdGuard Home: config, users, panel access, upstreams: methods of class Bot (app/bot.php)
 trait BotAdguard
 {
+    private const AD_TEST = 'd=$(mktemp -d); /opt/adguardhome/AdGuardHome --check-config --no-permcheck --no-check-update -c %s -w "$d" > /dev/null; r=$?; rm -rf "$d"; [ $r -eq 0 ]';
+
     // AdGuard's config; an exception if it cannot be read or parsed
     public function getAdguard(): array
     {
@@ -20,7 +22,7 @@ trait BotAdguard
         if (!is_string($y) || $y === '') {
             throw new RuntimeException("cannot encode {$this->adguard}");
         }
-        $ok = $this->applyConfig($this->adguard, $y, 'ad', 'd=$(mktemp -d); /opt/adguardhome/AdGuardHome --check-config --no-permcheck --no-check-update -c %s -w "$d" > /dev/null; r=$?; rm -rf "$d"; [ $r -eq 0 ]');
+        $ok = $this->applyConfig($this->adguard, $y, 'ad', self::AD_TEST);
         $this->adguardChanged = $this->adguardChanged || $ok;
         return $ok;
     }
@@ -252,16 +254,14 @@ trait BotAdguard
             return;
         }
         $ng = BOT_DATA . '/ng/nginx.conf';
-        if (!$reload || !is_file($ng)) {
+        if (!is_file($ng)) {
+            // First boot: this include is tested with the first nginx.conf.
             bot_write($f, $new);
-        } else {
-            bot_write("$ng.test", str_replace('include /etc/nginx/bot/adguard.conf;', 'include /etc/nginx/bot/adguard.conf.new;', bot_read($ng)));
-            $ok = $this->applyConfig($f, $new, 'ng', 'nginx -t -q -c /etc/nginx/bot/nginx.conf.test');
-            @unlink("$ng.test");
-            if (!$ok) {
+        } elseif ($reload) {
+            if (!$this->applyNginxInclude($f, $new, 'ng')) {
                 return;
             }
-            $this->ssh(self::NGINX_NG . ' -s reload', 'ng');
+            $this->reloadNginx('ng');
         }
         $this->writeWebSecrets();
     }
@@ -369,6 +369,9 @@ trait BotAdguard
             while (!$this->adguardUp() && time() < $until) {
                 usleep(500000);
             }
+            if ($this->restoring && !$this->adguardUp()) {
+                throw new RuntimeException('AdGuard startup unconfirmed');
+            }
             // back to the previous config only when AdGuard is known to have
             // stopped: the container answers and the process is gone. Not
             // reachable (starting too) or still starting: nothing is undone.
@@ -386,7 +389,14 @@ trait BotAdguard
     // AdGuard stopped: waits until the process has ended (up to 10 s)
     public function stopAd()
     {
-        return $this->ssh('p=$(cat /opt/adguardhome/pid 2>/dev/null); [ -n "$p" ] || exit 0; kill -15 "$p"; i=0; while kill -0 "$p" 2>/dev/null && [ $i -lt 50 ]; do sleep 0.2; i=$((i+1)); done', 'ad');
+        if ($this->restoring) {
+            $this->restoreServices['ad'] = true;
+        }
+        $r = $this->sshRun('p=$(cat /opt/adguardhome/pid 2>/dev/null); [ -n "$p" ] || exit 0; kill -15 "$p"; i=0; while kill -0 "$p" 2>/dev/null && [ $i -lt 50 ]; do sleep 0.2; i=$((i+1)); done; ! kill -0 "$p" 2>/dev/null', 'ad');
+        if ($this->restoring && $r['rc'] !== 0) {
+            throw new RuntimeException('Cannot stop AdGuard');
+        }
+        return $r['out'];
     }
 
     /**

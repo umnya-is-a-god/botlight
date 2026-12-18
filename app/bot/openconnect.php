@@ -42,9 +42,8 @@ trait BotOpenconnect
 
     public function restartOcserv($conf)
     {
-        // ocserv -t also loads the certificate: without one it fails
-        // anyway, so then the file is only parsed when ocserv starts
-        $test = is_file('/certs/cert_public') ? 'ocserv -t -c %s' : 'true';
+        // ocserv -t loads the certificate. Without it, keep a candidate.
+        $test = is_file('/certs/cert_public') ? 'ocserv -t -c %s' : '';
         if (!$this->applyConfig(BOT_DATA . '/ocserv/ocserv.conf', $this->ocservConf((string) $conf), 'oc', $test)) {
             return false;
         }
@@ -54,8 +53,12 @@ trait BotOpenconnect
         $this->ssh('pkill ocserv', 'oc');
         $pac = $this->getPacConf();
         if ($this->secret('ocserv') !== '' && !empty($this->getHashSubdomain('oc'))) {
-            $this->ssh('ocserv -c /etc/ocserv/ocserv.conf', 'oc');
-            if ($this->sshRun('sleep 1; pgrep ocserv > /dev/null', 'oc')['rc'] === 1 && is_file('/certs/cert_public')) {
+            $start = $this->sshRun('ocserv -c /etc/ocserv/ocserv.conf', 'oc');
+            $running = $this->sshRun('sleep 1; pgrep ocserv > /dev/null', 'oc')['rc'];
+            if ($this->restoring && ($start['rc'] !== 0 || $running !== 0)) {
+                throw new RuntimeException('OpenConnect startup unconfirmed');
+            }
+            if ($running === 1 && is_file('/certs/cert_public')) {
                 // it does not start with the new config: the previous one back
                 if ($this->rollbackConfig(BOT_DATA . '/ocserv/ocserv.conf')) {
                     $this->ssh('ocserv -c /etc/ocserv/ocserv.conf', 'oc');
@@ -93,6 +96,12 @@ trait BotOpenconnect
         $this->menu('oc');
     }
 
+    private function ocConfigForEdit(): string
+    {
+        $file = BOT_DATA . '/ocserv/ocserv.conf';
+        return bot_read(is_file("$file.pending") ? "$file.pending" : $file);
+    }
+
     public function chockey($pass)
     {
         // a quoted value in ocserv.conf and a query string in the client link
@@ -100,7 +109,7 @@ trait BotOpenconnect
             $this->send($this->input['chat'], 'wrong secret: 1-64 characters A-Z a-z 0-9 . _ ~ -');
             return $this->menu('oc');
         }
-        $c = bot_read(BOT_DATA . '/ocserv/ocserv.conf');
+        $c = $this->ocConfigForEdit();
         $t = preg_replace('~^camouflage_secret[^\n]+~sm', "camouflage_secret = \"$pass\"", $c);
         if ($this->restartOcserv($t)) {
             $this->setSecret('oc_camouflage', $pass);
@@ -114,7 +123,7 @@ trait BotOpenconnect
             return;
         }
         $oc = $this->getHashSubdomain('oc');
-        $c  = bot_read(BOT_DATA . '/ocserv/ocserv.conf');
+        $c  = $this->ocConfigForEdit();
         $t  = preg_replace('~^default-domain[^\n]+~sm', "default-domain = $oc.$domain", $c);
         $this->restartOcserv($t);
     }
@@ -128,7 +137,7 @@ trait BotOpenconnect
         }
         $this->setSecret('ocserv', $pass);
         $this->ocPasswd(array_fill_keys($this->getClientsOc(), $pass));
-        $this->restartOcserv(bot_read(BOT_DATA . '/ocserv/ocserv.conf'));
+        $this->restartOcserv($this->ocConfigForEdit());
         $this->menu('oc');
     }
 
@@ -197,6 +206,9 @@ trait BotOpenconnect
         $domain = $this->getDomain();
         $text[] = $this->i18n('Menu') . ' -> ' . $this->i18n('ocserv');
         $disabled ??= $this->ocDisabled();
+        if (is_file(BOT_DATA . '/ocserv/ocserv.conf.pending')) {
+            $text[] = $this->i18n('config pending');
+        }
         $data = [];
         if ($this->isMainAdmin()) {
             $data[] = [[

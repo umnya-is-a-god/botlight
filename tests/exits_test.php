@@ -20,6 +20,9 @@ class ExitTestBot extends Bot
     public bool $legacyTemplate = false;
     public array $sets = [];
     public function setPacConf(array $conf) { $this->pacData = $conf; }
+    // These fixtures exercise route migration without running containers.
+    protected function checkRestore(array $json): void {}
+    public function writeWebSecrets() {}
     public function importPac(array $pac) { $this->pacData = $pac; }
     public function cloakNginx($reload = true) {}
     public function setUpstreamDomain($domain) {}

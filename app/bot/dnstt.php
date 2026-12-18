@@ -20,8 +20,7 @@ trait BotDnstt
             $this->send($this->input['chat'], 'wrong password: 12-128 printable characters, no ":"');
             return;
         }
-        $this->setSecret('dnsttPassword', $text ? (string) $text : null);
-        $this->dnsttStart();
+        $this->dnsttStart((string) $text);
         $this->dnstt(true); // edits the DNSTT menu message
     }
 
@@ -42,22 +41,47 @@ trait BotDnstt
         $this->dnstt(true); // edits the DNSTT menu message
     }
 
-    public function dnsttStart()
+    public function dnsttStart(#[SensitiveParameter] ?string $password = null): bool
     {
-        $c = $this->getPacConf();
-        $c['dnsttPassword'] = $this->secret('dnsttPassword');
-        $this->ssh('pkill dnstt', 'dnstt');
-        // the domain goes into a background "sh -c" command: a host name only, quoted
-        if (!empty($c['dnsttDomain']) && !empty($c['dnsttPassword']) && $this->validHost($c['dnsttDomain'])) {
-            $this->ssh('echo ' . escapeshellarg("vpnbot:{$c['dnsttPassword']}") . ' | chpasswd', 'dnstt');
-            if (!file_exists(BOT_DATA . '/dnstt/server.key')) {
-                $this->ssh("dnstt-server -gen-key -privkey-file /dnstt/server.key -pubkey-file /dnstt/server.pub", 'dnstt');
+        $ok = bot_lock(BOT_DATA . '/dnstt/server.key', function () use ($password) {
+            $domain = $this->getPacConf()['dnsttDomain'] ?? '';
+            $pass = $password ?? $this->secret('dnsttPassword');
+            $run = fn($cmd) => $this->sshRun($cmd, 'dnstt')['rc'] === 0;
+            if (!$run('pkill -x dnstt-server 2>/dev/null; [ $? -le 1 ]')) {
+                return false;
             }
-            $this->ssh('dnstt-server -udp :53 -privkey-file /dnstt/server.key ' . escapeshellarg($c['dnsttDomain']) . ' 127.0.0.1:22', 'dnstt', false, '/logs/dnstt');
-        } else {
-            // dnstt is off: the tunnel account must not keep an old password
-            $this->ssh('passwd -l vpnbot', 'dnstt');
+            $enabled = $domain !== '' && $pass !== '' && $this->validHost($domain);
+            if (!$enabled) {
+                if (!$run('passwd -l vpnbot')) {
+                    return false;
+                }
+            } else {
+                if (!file_exists(BOT_DATA . '/dnstt/server.key') &&
+                    !$run('dnstt-server -gen-key -privkey-file /dnstt/server.key -pubkey-file /dnstt/server.pub')) {
+                    return false;
+                }
+                if (!$run("printf '%s\\n' " . escapeshellarg("vpnbot:$pass") . ' | chpasswd')) {
+                    // A previous login must not stay usable after a failed rotation.
+                    $run('passwd -l vpnbot');
+                    return false;
+                }
+            }
+            if ($password !== null) {
+                $this->setSecret('dnsttPassword', $pass);
+            }
+            if ($enabled) {
+                $this->ssh('dnstt-server -udp :53 -privkey-file /dnstt/server.key ' . escapeshellarg($domain) . ' 127.0.0.1:22', 'dnstt', false, '/logs/dnstt');
+            }
+            return true;
+        });
+        if (!$ok) {
+            $message = 'DNSTT: SSH account or key update failed. Startup cancelled. Check the DNSTT container.';
+            error_log($message);
+            if (!empty($this->input['chat'])) {
+                $this->send($this->input['chat'], $message);
+            }
         }
+        return $ok;
     }
 
     public function dnsttDownload()

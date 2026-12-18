@@ -763,6 +763,7 @@ class Bot
                 'checkVersion',
                 'checkBackup',
                 'rotateLogs',
+                'retryPendingConfigs',
                 'checkResetXrayStats',
                 'checkCert',
                 'checkCertRenew',

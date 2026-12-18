@@ -26,18 +26,70 @@ echo "$$" > "$pwd/.update_pid"
 last_fetch=0
 last_images=0
 
-# the containers after a change of images: all running, none unhealthy,
-# within 5 minutes; else prints the ones that are not
+# Compose can return no rows even if it exits successfully. Check the
+# full service list and require an explicit success from our healthchecks.
 healthy() {
-    local i bad=""
+    local required rows i bad="" disabled=0
+    [ -d update/oc.disabled ] && disabled=1
+    required=$(docker compose config --services 2>/dev/null) && [ -n "$required" ] || {
+        echo "cannot list Compose services"
+        return 1
+    }
     for i in $(seq 1 60); do
-        bad=$(docker compose ps -a --format '{{.Service}} {{.State}} {{.Health}}' 2> /dev/null \
-            | awk '$2 != "running" || $3 == "unhealthy" || $3 == "starting"')
-        [ -z "$bad" ] && return 0
+        if rows=$(docker compose ps -a --format '{{.Service}} {{.State}} {{.Health}}' 2>/dev/null) && [ -n "$rows" ]; then
+            bad=$(awk -v names="$required" -v disabled="$disabled" '
+                BEGIN { n=split(names,a,"\n") }
+                $1=="oc" && disabled {next}
+                NF {
+                    seen[$1]=1
+                    if ($2!="running" || ($3!="" && $3!="healthy") ||
+                        ($1 ~ /^(php|service|ng|up|ad|xr)$/ && $3!="healthy")) print
+                }
+                END { for (i=1;i<=n;i++) if (!seen[a[i]] && !(disabled && a[i]=="oc")) print a[i], "missing" }
+            ' <<< "$rows") || return 1
+            [ -z "$bad" ] && return 0
+        else
+            bad="cannot read container status"
+        fi
         [ "$i" -lt 60 ] && sleep 5
     done
     printf '%s\n' "$bad"
     return 1
+}
+
+start_checked() {
+    tg_draft "launching the bot"
+    if ! make start; then
+        failure="make start failed"
+        return 1
+    fi
+    tg_draft "checking the containers"
+    failure=$(healthy)
+}
+
+start_report() {
+    local failure changed status
+    if start_checked; then
+        status="bot started"
+    elif [[ "$cmd" == 3 ]]; then
+        report="$report\nnew images failed: $failure"
+        : > "$pwd/update/restarting"
+        changed=${images##*new: }
+        if ! bash "$pwd/scripts/images.sh" rollback "$changed"; then
+            status="START FAILED: image rollback failed"
+        elif start_checked; then
+            status="bot started with previous images"
+        else
+            status="START FAILED after image rollback: $failure"
+        fi
+    else
+        status="START FAILED: $failure"
+    fi
+    if [[ "$cmd" == 3 && "$status" == "bot started"* ]]; then
+        : > "$pwd/update/images"
+        bash "$pwd/scripts/images.sh" prune
+    fi
+    tg sendMessage "{\"chat_id\":$_chat_id,\"text\":$(json_str "$(printf '%b' "$status$report$backup_note")")}"
 }
 
 # The bot token goes to curl in a config file (mode 600), not on the
@@ -338,13 +390,17 @@ do
             # new images downloaded while everything still runs; the
             # current ones are kept as <tag>-prev
             tg_draft "downloading the images"
-            images=$(bash "$pwd/scripts/images.sh" update 2>&1)
+            if ! images=$(bash "$pwd/scripts/images.sh" update 2>&1) || [[ "$images" != *"new: "* ]]; then
+                tg sendMessage "{\"chat_id\":$_chat_id,\"text\":\"Image update failed before restart\"}"
+                back_to_menu
+                continue
+            fi
             report="\n\nimages: $images"
-            if [[ "$images" == "new: none" ]]
+            if [[ "$images" == *"new: none" ]]
             then
                 # nothing new: no restart
                 : > "$pwd/update/images"
-                tg sendMessage "{\"chat_id\":$_chat_id,\"text\":$(json_str "the images are up to date, nothing was restarted")}"
+                tg sendMessage "{\"chat_id\":$_chat_id,\"text\":$(json_str "$images. Nothing was restarted.")}"
                 back_to_menu
                 continue
             fi
@@ -352,7 +408,11 @@ do
         fi
 
         tg_draft "stopping the bot"
-        docker compose down --remove-orphans
+        if ! docker compose down --remove-orphans; then
+            tg sendMessage "{\"chat_id\":$_chat_id,\"text\":\"STOP FAILED: check Docker Compose\"}"
+            back_to_menu
+            continue
+        fi
         # the bot starts quietly: the report comes from here, then the menu
         # (Bot::sslip skips its start message and menu once)
         : > "$pwd/update/restarting"
@@ -362,29 +422,12 @@ do
             if result=$(apply_update "$ref" 2>&1); then
                 report="\n\nupdated"
             else
-                report="\n\nUPDATE FAILED, the bot runs the previous version"
+                report="\n\nUPDATE FAILED, check the installed version"
             fi
             printf '%s\n' "$result" > ./update/message
         fi
 
-        tg_draft "launching the bot"
-        make start
-
-        if [[ "$cmd" == "3" ]]
-        then
-            tg_draft "checking the containers"
-            if ! bad=$(healthy); then
-                # the new images do not run here: the previous ones back
-                bash "$pwd/scripts/images.sh" rollback
-                : > "$pwd/update/restarting"
-                make start
-                report="$report\nnot healthy with the new images:\n$bad\nthe previous images are back"
-            fi
-            : > "$pwd/update/images"
-            bash "$pwd/scripts/images.sh" prune
-        fi
-
-        tg sendMessage "{\"chat_id\":$_chat_id,\"text\":$(json_str "$(printf '%b' "bot started$report$backup_note")")}"
+        start_report
         back_to_menu
 
         bash "$pwd/scripts/update.sh" &

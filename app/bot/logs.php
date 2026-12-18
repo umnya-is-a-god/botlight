@@ -698,30 +698,45 @@ trait BotLogs
             : '~(?<![\d.])' . preg_quote($ip, '~') . '(?![\d])~';
     }
 
+    // nginx and Xray keep their append descriptors open. Never truncate,
+    // move the tail or change offsets used by the IP monitor. Erase only
+    // complete matching records in the original range. Normal rotation
+    // reclaims the space and uses the same lock as manual clears.
+    protected function redactLog($file, string $ip, int $end): void
+    {
+        $re = $this->ipRegex($ip);
+        while (($offset = ftell($file)) !== false && $offset < $end) {
+            $line = fgets($file);
+            if ($line === false || $offset + strlen($line) > $end || !str_ends_with($line, "\n")) {
+                break;
+            }
+            if (preg_match($re, $line)) {
+                $size = strlen($line);
+                if (fseek($file, $offset) !== 0 ||
+                    fwrite($file, str_repeat(' ', $size - 1) . "\n") !== $size ||
+                    fseek($file, $offset + $size) !== 0) {
+                    throw new RuntimeException('Cannot redact log record');
+                }
+            }
+        }
+    }
+
     public function cleanLogs($ip, $nodelete = false)
     {
-        // drop lines with $ip line by line (logs can be large), without a
-        // shell; written back into the same file: nginx and Xray keep it open
         if ($this->validIpOrCidr($ip) && strpos($ip, '/') === false) {
-            $re = $this->ipRegex($ip);
-            foreach ($this->logs as $v) {
-                $f = "/logs/$v";
-                if (!is_file($f) || !($in = fopen($f, 'r+'))) {
-                    continue;
-                }
-                $tmp = fopen('php://temp', 'w+');
-                while (($l = fgets($in)) !== false) {
-                    if (!preg_match($re, $l)) {
-                        fwrite($tmp, $l);
+            bot_lock(BOT_DATA . '/logrotate.status', function () use ($ip) {
+                foreach ($this->logs as $v) {
+                    $path = "/logs/$v";
+                    if (!is_file($path) || is_link($path) || !($file = fopen($path, 'r+'))) {
+                        continue;
+                    }
+                    try {
+                        $this->redactLog($file, $ip, fstat($file)['size']);
+                    } finally {
+                        fclose($file);
                     }
                 }
-                ftruncate($in, 0);
-                rewind($in);
-                rewind($tmp);
-                stream_copy_to_stream($tmp, $in);
-                fclose($tmp);
-                fclose($in);
-            }
+            });
         }
         if (empty($nodelete)) {
             $this->delete($this->input['from'], $this->input['message_id']);
@@ -771,23 +786,12 @@ trait BotLogs
             }
         }
         $this->setPacConf($pac);
-        // tested with a copy of upstream.conf that includes the new list
-        $up = BOT_DATA . '/up/upstream.conf';
-        bot_write("$up.test", str_replace('include /etc/nginx/bot/deny;', 'include /etc/nginx/bot/deny.new;', $this->upstreamConf(bot_read($up))));
-        $ok = $this->applyConfig(BOT_DATA . '/up/deny', $text ?: '', 'up', 'nginx -t -q -c /etc/nginx/bot/upstream.conf.test');
-        @unlink("$up.test");
-        if ($ok) {
-            $this->ssh(self::NGINX_UP . ' -s reload', 'up');
+        if ($this->applyNginxInclude(BOT_DATA . '/up/deny', $text, 'up')) {
+            $this->reloadNginx('up');
         }
-        // the ignorelist is also free of the request limits in ng
-        $ng = BOT_DATA . '/ng/nginx.conf';
-        if (is_file($ng)) {
-            bot_write("$ng.test", str_replace('include /etc/nginx/bot/limit_exempt.conf;', 'include /etc/nginx/bot/limit_exempt.conf.new;', bot_read($ng)));
-            $ok = $this->applyConfig(BOT_DATA . '/ng/limit_exempt.conf', $this->limitExemptConf(), 'ng', 'nginx -t -q -c /etc/nginx/bot/nginx.conf.test');
-            @unlink("$ng.test");
-            if ($ok) {
-                $this->ssh(self::NGINX_NG . ' -s reload', 'ng');
-            }
+        if (is_file(BOT_DATA . '/ng/nginx.conf') &&
+            $this->applyNginxInclude(BOT_DATA . '/ng/limit_exempt.conf', $this->limitExemptConf(), 'ng')) {
+            $this->reloadNginx('ng');
         }
     }
 
@@ -881,10 +885,12 @@ trait BotLogs
             return;
         }
         $this->time_logrotate = time();
-        exec('logrotate -s ' . escapeshellarg(BOT_DATA . '/logrotate.status') . ' /system/logrotate.conf 2>&1', $out, $code);
-        if ($code) {
-            error_log('logrotate: ' . implode("\n", $out));
-        }
+        bot_lock(BOT_DATA . '/logrotate.status', function () {
+            exec('logrotate -s ' . escapeshellarg(BOT_DATA . '/logrotate.status') . ' /system/logrotate.conf 2>&1', $out, $code);
+            if ($code) {
+                error_log('logrotate: ' . implode("\n", $out));
+            }
+        });
     }
 
     // a log in /logs by its name: a plain file there, not a dot file
@@ -932,7 +938,7 @@ trait BotLogs
     public function clearLog($name)
     {
         if (($f = $this->logFile($name)) !== null) {
-            file_put_contents($f, '');
+            bot_lock(BOT_DATA . '/logrotate.status', fn() => file_put_contents($f, ''));
             foreach ($this->logCopies(basename($f)) as $c) {
                 @unlink($c);
             }
@@ -948,7 +954,7 @@ trait BotLogs
                 if (preg_match('~\.(\d+|\d+\.gz)$~', $v)) {
                     @unlink("/logs/$v");
                 } else {
-                    file_put_contents("/logs/$v", '');
+                    bot_lock(BOT_DATA . '/logrotate.status', fn() => file_put_contents("/logs/$v", ''));
                 }
             }
         }

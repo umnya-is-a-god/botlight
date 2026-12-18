@@ -238,6 +238,11 @@ trait BotSubscription
      */
     public function choiceTemplate($type, $i, $tid)
     {
+        return $this->withXrayLock(fn() => $this->applyTemplateChoice($type, $i, $tid));
+    }
+
+    private function applyTemplateChoice($type, $i, $tid)
+    {
         $c = $this->getXray();
         if (!isset($c['inbounds'][0]['settings']['clients'][$i])) {
             return $this->xray();

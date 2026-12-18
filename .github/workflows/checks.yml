@@ -45,6 +45,7 @@ jobs:
           python3 -c 'import sys, yaml; [yaml.safe_load(open(f)) for f in sys.argv[1:]]' config/*.yaml
       - name: bot features and restore
         run: |
+          sudo mkdir /data && sudo chown "$(id -u)" /data
           php tests/bot_features_test.php
           php tests/monitor_test.php
           php tests/warp_status_test.php
@@ -56,13 +57,13 @@ jobs:
         run: php tests/webapp_auth_test.php
       - name: admins
         run: |
-          # the bot's data folder is /data
-          sudo mkdir /data && sudo chown "$(id -u)" /data
           php tests/auth_test.php
           php tests/exit_web_test.php
+          php tests/reliability_test.php
       - name: update.sh
         run: |
           bash tests/update_sh_test.sh
+          bash tests/recovery_test.sh
           bash tests/ports_test.sh
           bash tests/update_apply_test.sh
       - name: release.sh

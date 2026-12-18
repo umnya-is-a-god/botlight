@@ -35,7 +35,7 @@ $url = fn() => 'vless://' . $b->uuid() . '@edge.example.org:443?security=tls&typ
 $add = $owner + ['action' => 'add', 'name' => 'de', 'input' => $url(), 'revision' => $list['revision']];
 $result = $b->webExit($add);
 check('inventory exposes only name, protocol and usage', $result['nodes'] === [['name' => 'de', 'protocol' => 'vless', 'used' => false]]
-    && array_keys($result) === ['nodes', 'revision'] && preg_match('/^[a-f0-9]{64}$/D', $result['revision']));
+    && array_keys($result) === ['nodes', 'revision', 'xray'] && $result['xray'] === 'unknown' && preg_match('/^[a-f0-9]{64}$/D', $result['revision']));
 check('stale add', $b->webExit($add) === ['error' => 'stale']);
 $add['revision'] = $result['revision'];
 check('duplicate alias', $b->webExit($add) === ['error' => 'duplicate']);

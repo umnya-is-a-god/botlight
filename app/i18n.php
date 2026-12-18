@@ -1,6 +1,10 @@
 <?php
 
 $i = [
+    'config pending' => ['en' => 'Awaiting validation. The active configuration is unchanged.', 'ru' => 'Ожидает проверки. Активная конфигурация не изменена.'],
+    'restore rejected' => ['en' => 'Backup validation failed. Nothing changed. Check the services and certificates.', 'ru' => 'Проверка резервной копии не пройдена. Ничего не изменено. Проверьте службы и сертификаты.'],
+    'restore reverted' => ['en' => 'Import failed. Previous settings restored.', 'ru' => 'Импорт прерван. Прежние настройки восстановлены.'],
+    'restore incomplete' => ['en' => 'Import failed. Rollback incomplete. Check server logs.', 'ru' => 'Импорт прерван. Откат не завершён. Проверьте журналы сервера.'],
     'warp power failed' => ['en' => 'Could not change WARP state', 'ru' => 'Не удалось переключить WARP'],
     'warp disabled' => ['en' => 'WARP is disabled. Its routes are blocked.', 'ru' => 'WARP выключен. Трафик через него заблокирован.'],
     'warp starting' => ['en' => 'Starting WARP…', 'ru' => 'Запуск WARP…'],

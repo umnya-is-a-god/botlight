@@ -16,6 +16,13 @@ done
 # HEAD and the branch upstream are the same commit: nothing new to install
 # shellcheck disable=SC2016 # $1 is the stub's argument
 printf '[ "$1" = rev-parse ] && echo 0123abcd\n' >> "$tmp/bin/git"
+cat >> "$tmp/bin/docker" <<'STUB'
+case "$*" in
+    "image inspect --format {{.Id}} "*) echo image1 ;;
+    "compose config --services") printf 'php\nxr\n' ;;
+    "compose ps -a "*) printf 'php running healthy\nxr running healthy\n' ;;
+esac
+STUB
 : > "$tmp/calls"
 failed=0
 # check DESCRIPTION COMMAND...: ok when the command succeeds

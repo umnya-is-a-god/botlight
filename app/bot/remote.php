@@ -3,16 +3,12 @@
 // Commands in the other containers (SSH) and configs applied with a test and a way back: methods of class Bot (app/bot.php)
 trait BotRemote
 {
-    /**
-     * Replaces a config file a container uses, but only once the program
-     * there accepts the new content: written next to it as <file>.new,
-     * tested in the container ($test: the command, %s: the .new file as the
-     * container sees it), then renamed over the old one, which is kept as
-     * <file>.prev (rollbackConfig). A rejected config is removed, the old
-     * one stays and the admin gets the error. A container that cannot be
-     * reached gets the file untested, except Xray which must validate exits.
-     */
-    public function applyConfig(string $file, string $content, string $service, string $test, int $mode = 0600, ?int $gid = null): bool
+    private bool $restoring = false;
+    private int $lastPendingCheck = 0;
+
+    // A missing result never authorizes a rename. Backups and Xray must
+    // succeed now. Other offline services can validate the candidate later.
+    public function applyConfig(string $file, string $content, string $service, string $test, int $mode = 0600, ?int $gid = null, bool $checkOnly = false): bool
     {
         $dir = [
             'xr' => '/xray',
@@ -21,25 +17,136 @@ trait BotRemote
             'oc' => '/etc/ocserv',
             'ad' => '/config',
         ][$service];
-        return bot_lock($file, function () use ($file, $content, $service, $test, $mode, $gid, $dir) {
+        return bot_lock($file, function () use ($file, $content, $service, $test, $mode, $gid, $dir, $checkOnly) {
             bot_write("$file.new", $content, $mode, $gid, false);
-            $r = $this->sshRun(sprintf($test, escapeshellarg($dir . '/' . basename($file) . '.new')), $service);
-            if (($r['rc'] !== null || $service === 'xr') && $r['rc'] !== 0) {
+            try {
+                $r = $test === '' ? ['rc' => null] :
+                    $this->sshRun(sprintf($test, escapeshellarg($dir . '/' . basename($file) . '.new')), $service);
+                if ($r['rc'] !== 0) {
+                    if ($this->restoring || $checkOnly) {
+                        throw new RuntimeException("Cannot validate $service configuration");
+                    }
+                    if ($r['rc'] === null && $service !== 'xr') {
+                        if (!rename("$file.new", "$file.pending")) {
+                            throw new RuntimeException("Cannot stage $file");
+                        }
+                        if (!empty($this->input['chat'])) {
+                            $this->send($this->input['chat'], basename($file) . ': ' . $this->i18n('config pending'));
+                        }
+                        return false;
+                    }
+                    if (is_file("$file.pending") && !is_link("$file.pending") && bot_read("$file.pending") === $content) {
+                        @unlink("$file.pending");
+                    }
+                    $this->configRejected(basename($file), $service === 'xr' ? 'Xray validation failed. Check the server locally.' : trim($r['err'] . "\n" . $r['out']));
+                    return false;
+                }
+                if ($checkOnly) {
+                    return true;
+                }
+                RestoreJournal::remember($file);
+                RestoreJournal::remember("$file.pending");
+                if ($this->restoring) {
+                    $this->restoreServices[$service] = true;
+                }
+                if (is_file($file)) {
+                    bot_write("$file.prev", bot_read($file), $mode, $gid, false);
+                }
+                if (!rename("$file.new", $file)) {
+                    throw new RuntimeException("cannot write $file");
+                }
+                @unlink("$file.pending");
+                return true;
+            } finally {
                 @unlink("$file.new");
-                $this->configRejected(basename($file), $service === 'xr' ? 'Xray validation failed. Check the server locally.' : trim($r['err'] . "\n" . $r['out']));
-                return false;
             }
-            if ($r['rc'] === null) {
-                error_log("applyConfig $file: $service not reachable, written without a test");
-            }
-            if (is_file($file)) {
-                bot_write("$file.prev", bot_read($file), $mode, $gid, false);
-            }
-            if (!rename("$file.new", $file)) {
-                throw new RuntimeException("cannot write $file");
-            }
-            return true;
         });
+    }
+
+    // Only fixed paths and validation commands. No commands from queued data.
+    public function retryPendingConfigs(): void
+    {
+        if (time() - $this->lastPendingCheck < 60) {
+            return;
+        }
+        $this->lastPendingCheck = time();
+        foreach ([
+            'ocserv/ocserv.conf' => 'oc', 'adguard/AdGuardHome.yaml' => 'ad',
+            'ng/nginx.conf' => 'ng', 'up/upstream.conf' => 'up',
+            'ng/adguard.conf' => 'ng', 'ng/limit_exempt.conf' => 'ng', 'up/deny' => 'up',
+        ] as $path => $service) {
+            $file = BOT_DATA . '/' . $path;
+            clearstatcache();
+            if (!is_file("$file.pending") || ($service === 'oc' && ($this->ocDisabled() || !is_file('/certs/cert_public')))) {
+                continue;
+            }
+            $syncPath = bot_lock($file, function () use ($file, $service) {
+                clearstatcache();
+                if (!is_file("$file.pending") || is_link("$file.pending") || $this->sshRun('true', $service)['rc'] !== 0) {
+                    return;
+                }
+                $content = bot_read("$file.pending");
+                // Leave the candidate in place until the validator responds.
+                if ($service === 'oc') {
+                    if ($this->restartOcserv($content) && preg_match('~^camouflage_secret\s*=\s*"([^"\n]*)"~m', $content, $m)) {
+                        $this->setSecret('oc_camouflage', $m[1]);
+                    }
+                } elseif ($service === 'ad') {
+                    $this->stopAd();
+                    try {
+                        $this->adguardChanged = $this->applyConfig($file, $content, 'ad', self::AD_TEST);
+                    } finally {
+                        $this->startAd();
+                    }
+                } else {
+                    $main = in_array(basename($file), ['nginx.conf', 'upstream.conf'], true);
+                    $ok = $main ? $this->applyConfig($file, $content, $service, 'nginx -t -q -c %s')
+                        : $this->applyNginxInclude($file, $content, $service);
+                    if ($ok) {
+                        $this->reloadNginx($service);
+                        if (basename($file) === 'adguard.conf') {
+                            $this->writeWebSecrets();
+                        }
+                        return basename($file) === 'nginx.conf';
+                    }
+                }
+                return false;
+            });
+            if ($syncPath) {
+                $this->withXrayLock(fn() => $this->syncXrayPath());
+            }
+        }
+    }
+
+    // Each include gets its own test file. Validate it in the parent
+    // configuration, even if a different include is being changed.
+    private function applyNginxInclude(string $file, string $content, string $service): bool
+    {
+        return bot_lock($file, function () use ($file, $content, $service) {
+            $parent = dirname($file) . ($service === 'up' ? '/upstream.conf' : '/nginx.conf');
+            $conf = bot_read($parent);
+            $include = '/etc/nginx/bot/' . basename($file);
+            $conf = str_replace("include $include;", "include $include.new;", $conf, $count);
+            if (!$count) {
+                throw new RuntimeException('Missing nginx include ' . basename($file));
+            }
+            bot_write("$file.test", $conf);
+            try {
+                return $this->applyConfig($file, $content, $service, "nginx -t -q -c $include.test");
+            } finally {
+                @unlink("$file.test");
+            }
+        });
+    }
+
+    private function reloadNginx(string $service): string
+    {
+        $command = $service === 'ng' ? self::NGINX_NG : self::NGINX_UP;
+        $r = $this->sshRun("$command -s reload", $service);
+        if ($r['rc'] !== 0 && $this->restoring) {
+            throw new RuntimeException("Failed to reload $service");
+        }
+        return $r['out'];
     }
 
     // the config before the last applyConfig back in place
@@ -51,6 +158,9 @@ trait BotRemote
     // a config was not applied: the admin who changed it (or the main admin) is told why
     public function configRejected(string $what, string $error)
     {
+        if ($this->restoring) {
+            throw new RuntimeException("Rejected configuration $what");
+        }
         error_log("config $what rejected: $error");
         try {
             $chat = (int) ($this->input['chat'] ?? 0) ?: (int) ($this->config()['admin'][0] ?? 0);

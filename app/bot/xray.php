@@ -4,13 +4,13 @@
 trait BotXray
 {
     // the parts of the Xray config the bot relies on: API, stats, policy, rules order
-    public function xrayNormalize(array $c): array
+    public function xrayNormalize(array $c, ?array $pac = null): array
     {
         $c['inbounds'][0]['settings']['clients'] = array_values($c['inbounds'][0]['settings']['clients']);
         // Xray's access log lists every site each user opens: kept only while
         // the IP limit needs it (it is read to count IPs per user). Error log
         // at warning: "info" also prints every destination.
-        $pac = $this->getPacConf();
+        $pac ??= $this->getPacConf();
         $c['log']['access']   = empty($pac['ip_limit']) ? 'none' : '/logs/xray';
         $c['log']['loglevel'] = 'warning';
         foreach ($c['inbounds'] as $v) {
@@ -67,6 +67,13 @@ trait BotXray
         return $c;
     }
 
+    // One re-entrant lock for the read, mutation, validation and restart.
+    // The Mini App runs in a separate process from Telegram and cron.
+    protected function withXrayLock(callable $fn)
+    {
+        return bot_lock(BOT_DATA . '/xray.stats', $fn);
+    }
+
     public function restartXray($c, $norestart = false, $rename = null)
     {
         $c = $this->xrayNormalize($c);
@@ -101,7 +108,10 @@ trait BotXray
                 $emails     = array_map(fn($e) => (string) ($e['email'] ?? ''), $c['inbounds'][0]['settings']['clients'] ?? []);
                 $p['users'] = array_intersect_key($p['users'] ?? [], array_flip($emails));
                 $this->startXray();
-                if (!$this->xrayRunning()) {
+                if ($this->restoring && !in_array($this->xrayState, ['running', 'idle'], true)) {
+                    throw new RuntimeException('Xray startup unconfirmed');
+                }
+                if ($this->xrayState === 'failed') {
                     // accepted by the test, but Xray does not run with it:
                     // the previous config back
                     if ($this->rollbackConfig(BOT_DATA . '/xray/xray.json')) {
@@ -131,12 +141,23 @@ trait BotXray
      */
     public function xrayApplyUsers(array $c, ?array $rename = null): bool
     {
+        return $this->withXrayLock(function () use ($c, $rename) {
+            // The caller only edits clients. Keep any exit changes made
+            // while the Telegram request was being processed.
+            $current = $this->getXray();
+            $current['inbounds'][0]['settings']['clients'] = $c['inbounds'][0]['settings']['clients'];
+            return $this->applyClientChanges($current, $rename);
+        });
+    }
+
+    private function applyClientChanges(array $c, ?array $rename): bool
+    {
         $c   = $this->xrayNormalize($c);
         $old = $this->xrayNormalize($this->getXray());
         $a   = $old;
         $b   = $c;
         unset($a['inbounds'][0]['settings']['clients'], $b['inbounds'][0]['settings']['clients']);
-        if ($a != $b) {
+        if ($a != $b || empty($c['inbounds'][0]['settings']['clients']) || empty($old['inbounds'][0]['settings']['clients'])) {
             return $this->restartXray($c, false, $rename);
         }
         $by  = fn($cfg) => array_column(array_map(fn($e) => ['email' => (string) ($e['email'] ?? ''), 'c' => array_intersect_key($e, array_flip(['id', 'email', 'flow']))], $cfg['inbounds'][0]['settings']['clients']), 'c', 'email');
@@ -154,7 +175,9 @@ trait BotXray
             }
             $this->saveXrayView($c);
             if (($cnt = $this->xrayCounters()) === null) {
-                // Xray does not answer: it gets the file on its next start
+                // First client on an idle server or a lost API. Start the
+                // supervisor with the saved config instead of assuming it runs.
+                $api = false;
                 return $p;
             }
             $p    = $this->applyCounters($this->foldIfXrayRestarted($p, $cnt), $cnt, array_keys($was));
@@ -205,20 +228,23 @@ trait BotXray
         return $ok;
     }
 
-    // Xray started again; its errors go to /logs/xray_error
+    protected string $xrayState = 'unknown';
+
     public function startXray()
     {
-        $this->ssh('pkill xray', 'xr');
-        // not without the egress filter (see scripts/start_xray.sh)
-        $this->ssh('[ -e /tmp/fw_failed ] || xray run -config /xray/xray.json >> /logs/xray_error 2>&1 &', 'xr');
+        $r = $this->sshRun('sh /scripts/xray_service.sh restart', 'xr');
+        $this->xrayState = match ($r['rc']) {
+            0 => 'running',
+            3 => 'blocked',
+            4 => 'idle',
+            null => 'unknown',
+            default => 'failed',
+        };
     }
 
-    // Xray runs (or is off on purpose: no egress filter, see start_xray.sh)
     public function xrayRunning(): bool
     {
-        $r = $this->sshRun('[ -e /tmp/fw_failed ] && exit 0; sleep 1; pgrep -x xray > /dev/null', 'xr');
-        // not reachable: nothing known, nothing to undo
-        return $r['rc'] === null || $r['rc'] === 0;
+        return $this->sshRun('sh /scripts/xray_service.sh check && test -s /run/xray.pid', 'xr')['rc'] === 0;
     }
 
     public function addXrUser()
@@ -353,7 +379,7 @@ trait BotXray
      */
     public function updateXrayStats(callable $fn)
     {
-        bot_lock(BOT_DATA . '/xray.stats', function () use ($fn) {
+        $this->withXrayLock(function () use ($fn) {
             $this->setXrayStats($fn($this->getXrayStats()));
         });
     }
@@ -426,6 +452,11 @@ trait BotXray
 
     public function xrayUpdateRules(?array $xr = null): bool
     {
+        return $this->withXrayLock(fn() => $this->applyXrayRules($xr));
+    }
+
+    private function applyXrayRules(?array $xr = null): bool
+    {
         $pac = $this->getPacConf();
         if (!$this->restartXray($xr ?? $this->getXray())) {
             return false;
@@ -483,9 +514,9 @@ trait BotXray
         }
         $this->setPacConf($c);
         // the access log goes on/off with the limit
-        $this->restartXray($this->getXray());
+        $this->withXrayLock(fn() => $this->restartXray($this->getXray()));
         if (empty($c['ip_limit'])) {
-            @file_put_contents('/logs/xray', '');
+            bot_lock(BOT_DATA . '/logrotate.status', fn() => @file_put_contents('/logs/xray', ''));
         }
         $this->xray();
     }
@@ -1289,6 +1320,11 @@ trait BotXray
 
     public function setFakeDomain($domain, $self = false)
     {
+        $this->withXrayLock(fn() => $this->applyFakeDomain($domain, $self));
+    }
+
+    private function applyFakeDomain($domain, $self = false)
+    {
         // goes into the upstream SNI map and the Reality settings
         if (!$this->validHost($domain = trim((string) $domain))) {
             $this->send($this->input['chat'], 'wrong domain');
@@ -1317,6 +1353,12 @@ trait BotXray
     }
 
     public function changeTransport($transport)
+    {
+        $this->withXrayLock(fn() => $this->applyTransport($transport));
+        $this->xray();
+    }
+
+    private function applyTransport($transport)
     {
         $p = $this->getPacConf();
         $x = $this->getXray();
@@ -1415,6 +1457,5 @@ trait BotXray
         );
         $this->setPacConf($p);
         $this->restartXray($x);
-        $this->xray();
     }
 }

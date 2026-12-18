@@ -58,9 +58,12 @@ try {
         $applying = true;
         $bot->input = ['chat' => 0, 'message_id' => 0];
         $bot->applyBackup($json, true);
-        $bot->writeWebSecrets();
     }
 } catch (Throwable $e) {
-    fwrite(STDERR, $applying ? "Restore stopped. Some settings may have changed.\n" : "Cannot read backup. Check file and password.\n");
+    $message = match ($e->getMessage()) {
+        'restore rejected', 'restore reverted', 'restore incomplete' => $i[$e->getMessage()]['en'],
+        default => $applying ? 'Restore stopped. Check server logs.' : 'Cannot read backup. Check file and password.',
+    };
+    fwrite(STDERR, "$message\n");
     exit(1);
 }

@@ -1,0 +1,182 @@
+<?php
+// Use a private data directory with real locks, file writes and
+// configuration paths, with injected replies in place of SSH and Telegram.
+require __DIR__ . '/lib.php';
+define('BOT_DATA', sys_get_temp_dir() . '/botlight-test-' . bin2hex(random_bytes(8)));
+if (!mkdir(BOT_DATA, 0700)) {
+    exit(1);
+}
+register_shutdown_function(function () {
+    $tree = new RecursiveDirectoryIterator(BOT_DATA, FilesystemIterator::SKIP_DOTS);
+    foreach (new RecursiveIteratorIterator($tree, RecursiveIteratorIterator::CHILD_FIRST) as $entry) {
+        $entry->isDir() ? rmdir($entry->getPathname()) : unlink($entry->getPathname());
+    }
+    rmdir(BOT_DATA);
+});
+require __DIR__ . '/../app/storage.php';
+require __DIR__ . '/../app/bot.php';
+require __DIR__ . '/../app/exit_manager.php';
+foreach (['xray', 'web', 'ng', 'up', 'ocserv', 'adguard', 'dnstt', 'secrets', 'templates'] as $dir) {
+    if (!mkdir(BOT_DATA . "/$dir")) {
+        exit(1);
+    }
+}
+if (!function_exists('yaml_emit')) {
+    function yaml_emit($value) { return json_encode($value); }
+}
+
+class ReliabilityBot extends ExitManager
+{
+    public ?int $rc = 0;
+    public ?int $restart = 0;
+    public bool $lateFailure = false;
+    public bool $passwordFailed = false;
+    public bool $launched = false;
+    public int $unlockedReads = 0;
+    public bool $monitor = false;
+    public int $restarts = 0;
+    public array $messages = [];
+
+    public function sshRun($cmd, $service, $wait = true, $log = '/dev/null'): array
+    {
+        $rc = $this->rc;
+        if ($service === 'xr' && str_contains($cmd, 'xray_service.sh restart')) {
+            $rc = $this->restart;
+            $this->restarts++;
+        }
+        if ($this->passwordFailed && str_contains($cmd, 'chpasswd')) {
+            $rc = 1;
+        }
+        if (str_starts_with($cmd, 'dnstt-server -udp')) {
+            $this->launched = true;
+        }
+        return ['rc' => $rc, 'err' => '', 'out' => ''];
+    }
+    public function getXray()
+    {
+        if ($this->monitor && bot_try_lock(BOT_DATA . '/xray.stats', fn() => null)) {
+            $this->unlockedReads++;
+        }
+        return parent::getXray();
+    }
+    public function mainAdminOnly(): bool { return true; }
+    public function config(): array { return ['admin' => [1]]; }
+    public function routes() {}
+    public function exitRulesMenu(int $page = 0): void {}
+    public function xrayCounters(): ?array { return null; }
+    public function writeWarpKey() {}
+    public function update($chat, $message_id, $text, $button = false, $reply = false, $mode = 'HTML') {}
+    public function request($method, $data, $json_header = 0)
+    {
+        $this->messages[] = $data['text'] ?? '';
+        return ['ok' => true];
+    }
+    public function adguardUp(): bool { return true; }
+    public function adguardXrayClients() {}
+    public function cloakNginx($reload = true)
+    {
+        if ($this->lateFailure) {
+            throw new RuntimeException('late failure');
+        }
+    }
+    public function dnstt($update = false) {}
+    public function redact($f, $end) { $this->redactLog($f, '192.0.2.1', $end); }
+}
+
+bot_write_json(BOT_DATA . '/pac.json', ['language' => 'en', 'dnsttDomain' => 'd.example.org']);
+bot_write_json(BOT_DATA . '/xray/xray.json', ['inbounds' => [['settings' => ['clients' => []]]]]);
+bot_write(BOT_DATA . '/up/upstream.conf', "#domain\nt reality;\n#domain\n");
+bot_write(BOT_DATA . '/adguard/AdGuardHome.yaml', "old\n");
+$b = new ReliabilityBot('test', []);
+$b->input = ['chat' => 1, 'message_id' => 1, 'from' => 1];
+$url = fn() => 'vless://' . $b->uuid() . '@edge.example.org:443?security=tls&type=ws';
+$b->monitor = true;
+$b->restart = 3;
+$added = $b->executeExit('add', 'de', $url());
+check('saved but blocked by firewall', $added['xray'] === 'blocked' && $added['nodes'][0]['name'] === 'de');
+$b->restart = null;
+check('lost SSH reply is not proof of startup', $b->executeExit('replace', 'de', $url())['xray'] === 'unknown');
+$b->restart = 0;
+$b->exitMenu('global', 'warp');
+$b->addExitRules('example.org', 'node-de');
+$b->monitor = false;
+$xr = $b->getXray();
+check('menu and Mini App lock before first read', $b->unlockedReads === 0);
+check('node, global exit and explicit rule preserved', isset($b->exitNodes($xr)['node-de'])
+    && $xr['exitDefault'] === 'warp' && $xr['exitRules']['example.org'] === 'node-de');
+check('confirmed startup', $b->executeExit('replace', 'de', $url())['xray'] === 'running');
+
+$b->rc = null;
+foreach (['ng', 'up', 'ad', 'oc'] as $service) {
+    $file = BOT_DATA . "/test-$service";
+    bot_write($file, 'old');
+    check("$service offline: only a candidate", !$b->applyConfig($file, 'candidate', $service, 'test %s') &&
+        bot_read($file) === 'old' && bot_read("$file.pending") === 'candidate' && !file_exists("$file.new"));
+    $b->rc = 0;
+    check("$service confirmed: clear pending", $b->applyConfig($file, 'verified', $service, 'test %s') &&
+        bot_read($file) === 'verified' && !file_exists("$file.pending") && bot_read("$file.prev") === 'old');
+    $b->rc = null;
+}
+check('unknown process is not running', !$b->xrayRunning());
+try {
+    $b->applyConfig(BOT_DATA . '/test-xr', 'new', 'xr', 'test %s');
+    check('Xray must validate', false);
+} catch (RuntimeException $e) {
+    check('Xray never pending', !file_exists(BOT_DATA . '/test-xr') && !file_exists(BOT_DATA . '/test-xr.pending'));
+}
+$b->applyConfig(BOT_DATA . '/ng/nginx.conf', 'nginx candidate', 'ng', 'nginx -t -q -c %s');
+$b->rc = 0;
+$b->retryPendingConfigs();
+check('retry validates and activates candidate', bot_read(BOT_DATA . '/ng/nginx.conf') === 'nginx candidate'
+    && !file_exists(BOT_DATA . '/ng/nginx.conf.pending'));
+
+$b->setSecret('dnsttPassword', 'old-test-password');
+$b->passwordFailed = true;
+$b->setdnsttPassword('new-test-password');
+check('chpasswd failure stops DNSTT and keeps old credential', !$b->launched && $b->secret('dnsttPassword') === 'old-test-password');
+check('DNSTT error reported without secret', str_contains(implode('', $b->messages), 'DNSTT')
+    && !str_contains(implode('', $b->messages), 'new-test-password'));
+$b->passwordFailed = false;
+$b->setdnsttPassword('new-test-password');
+check('DNSTT starts with confirmed credential', $b->launched && $b->secret('dnsttPassword') === 'new-test-password');
+
+$f = tmpfile();
+$path = stream_get_meta_data($f)['uri'];
+fwrite($f, "192.0.2.1 remove\n192.0.2.10 keep\n192.0.2.1 partial");
+$end = ftell($f);
+rewind($f);
+file_put_contents($path, " record\n192.0.2.3 late\n", FILE_APPEND);
+$b->redact($f, $end);
+check('concurrent append, partial record and similar IP survive',
+    trim(file_get_contents($path)) === "192.0.2.10 keep\n192.0.2.1 partial record\n192.0.2.3 late");
+fclose($f);
+
+$backup = ['pac' => ['language' => 'ru', 'dnsttPassword' => 'restored-only', 'singtemplates' => ['demo' => []]],
+    'xray' => ['inbounds' => [['settings' => ['clients' => []]]]], 'ad' => ['dns' => []]];
+$paths = ['pac.json', 'xray/xray.json', 'xray/xray.json.prev', 'xray.stats', 'web/xray.json',
+    'up/upstream.conf', 'adguard/AdGuardHome.yaml', 'secrets/secrets.json'];
+$snapshot = fn() => array_map(fn($p) => bot_read(BOT_DATA . "/$p"), $paths);
+$before = $snapshot();
+$restore = function () use ($b, $backup) {
+    try {
+        $b->applyBackup($backup, true);
+        return 'ok';
+    } catch (RuntimeException $e) {
+        return $e->getMessage();
+    }
+};
+$starts = $b->restarts;
+$b->rc = 1;
+check('failed preflight changes nothing', $restore() === 'restore rejected' && $before === $snapshot() && $starts === $b->restarts);
+$b->rc = 0;
+$b->lateFailure = true;
+check('late failure rolls back every changed file and restarts Xray',
+    $restore() === 'restore reverted' && $before === $snapshot() && $b->restarts === $starts + 2
+    && !is_file(BOT_DATA . '/templates/sing.json') && !is_file(BOT_DATA . '/adguard/AdGuardHome.yaml.prev'));
+$b->restart = null;
+check('unconfirmed recovery is reported', $restore() === 'restore incomplete' && $before === $snapshot());
+$b->lateFailure = false;
+$b->restart = 0;
+check('successful restore keeps local exits', $restore() === 'ok' && $b->getPacConf()['language'] === 'ru'
+    && isset($b->exitNodes($b->getXray())['node-de']));
+done();
