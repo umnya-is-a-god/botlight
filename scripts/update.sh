@@ -31,10 +31,10 @@ last_images=0
 healthy() {
     local required rows i bad="" disabled=0
     [ -d update/oc.disabled ] && disabled=1
-    required=$(docker compose config --services 2>/dev/null) && [ -n "$required" ] || {
+    if ! required=$(docker compose config --services 2>/dev/null) || [ -z "$required" ]; then
         echo "cannot list Compose services"
         return 1
-    }
+    fi
     for i in $(seq 1 60); do
         if rows=$(docker compose ps -a --format '{{.Service}} {{.State}} {{.Health}}' 2>/dev/null) && [ -n "$rows" ]; then
             bad=$(awk -v names="$required" -v disabled="$disabled" '
