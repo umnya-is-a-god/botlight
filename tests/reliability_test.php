@@ -31,6 +31,7 @@ class ReliabilityBot extends ExitManager
     public ?int $restart = 0;
     public bool $lateFailure = false;
     public bool $passwordFailed = false;
+    public int $passwordWrites = 0;
     public bool $launched = false;
     public int $unlockedReads = 0;
     public bool $monitor = false;
@@ -44,8 +45,11 @@ class ReliabilityBot extends ExitManager
             $rc = $this->restart;
             $this->restarts++;
         }
-        if ($this->passwordFailed && str_contains($cmd, 'chpasswd')) {
-            $rc = 1;
+        if ($service === 'dnstt' && str_contains($cmd, 'chpasswd')) {
+            $this->passwordWrites++;
+            if ($this->passwordFailed) {
+                $rc = 1;
+            }
         }
         if ($service === 'dnstt' && str_contains($cmd, 'passwd -l vpnbot')) {
             // Run the lock check on a fixture. A failed passwd is only OK
@@ -151,6 +155,25 @@ check('DNSTT error reported without secret', str_contains(implode('', $b->messag
 $b->passwordFailed = false;
 $b->setdnsttPassword('new-test-password');
 check('DNSTT starts with confirmed credential', $b->launched && $b->secret('dnsttPassword') === 'new-test-password');
+
+$writes = $b->passwordWrites;
+$b->launched = false;
+$b->messages = [];
+$b->setdnsttPassword('0');
+check('failed account lock reports an error without changing the saved password',
+    !$b->launched && $b->passwordWrites === $writes && $b->secret('dnsttPassword') === 'new-test-password'
+    && str_contains(implode('', $b->messages), 'DNSTT'));
+bot_write(BOT_DATA . '/dnstt/shadow', "vpnbot:!:20000:0:99999:7:::\n");
+$b->setdnsttPassword('0');
+check('DNSTT reset clears the password, keeps the domain and stays stopped',
+    $b->secret('dnsttPassword') === '' && $b->getPacConf()['dnsttDomain'] === 'd.example.org'
+    && $b->dnsttStart() && !$b->launched && $b->passwordWrites === $writes);
+$b->setSecret('dnsttPassword', '0');
+check('startup clears a previously stored reset marker without setting an SSH password',
+    $b->dnsttStart() && !$b->launched && $b->passwordWrites === $writes && $b->secret('dnsttPassword') === '');
+$b->setdnsttPassword('0-valid-password');
+check('a valid password beginning with zero still enables DNSTT',
+    $b->launched && $b->passwordWrites === $writes + 1 && $b->secret('dnsttPassword') === '0-valid-password');
 
 $f = tmpfile();
 $path = stream_get_meta_data($f)['uri'];

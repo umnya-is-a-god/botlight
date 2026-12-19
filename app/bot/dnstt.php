@@ -17,14 +17,15 @@ trait BotDnstt
         $this->prompt($this->i18n('enter password'), $this->i18n('enter password'), 'setdnsttPassword');
     }
 
-    public function setdnsttPassword($text)
+    public function setdnsttPassword(#[SensitiveParameter] $text)
     {
         // the SSH password of the tunnel account, open to anyone who finds the domain
-        if ($text && !$this->validSecret($text = trim((string) $text), 12)) {
+        $text = trim((string) $text);
+        if ($text !== '0' && !$this->validSecret($text, 12)) {
             $this->send($this->input['chat'], 'wrong password: 12-128 printable characters, no ":"');
             return;
         }
-        $this->dnsttStart((string) $text);
+        $this->dnsttStart($text);
         $this->dnstt(true); // edits the DNSTT menu message
     }
 
@@ -50,6 +51,11 @@ trait BotDnstt
         $ok = bot_lock(BOT_DATA . '/dnstt/server.key', function () use ($password) {
             $domain = $this->getPacConf()['dnsttDomain'] ?? '';
             $pass = $password ?? $this->secret('dnsttPassword');
+            // Older versions could also have saved the reset marker during a password change.
+            $reset = $pass === '0';
+            if ($reset) {
+                $pass = '';
+            }
             $run = fn($cmd) => $this->sshRun($cmd, 'dnstt')['rc'] === 0;
             if (!$run('pkill -x dnstt-server 2>/dev/null; [ $? -le 1 ]')) {
                 return false;
@@ -70,7 +76,7 @@ trait BotDnstt
                     return false;
                 }
             }
-            if ($password !== null) {
+            if ($password !== null || $reset) {
                 $this->setSecret('dnsttPassword', $pass);
             }
             if ($enabled) {
