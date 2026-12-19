@@ -1,8 +1,12 @@
 #!/bin/sh
 rm -f /ssh/key*
 ssh-keygen -m PEM -t rsa -f /ssh/key -N ''
-# the other containers only get the public key (./sshpub, read-only)
-cp /ssh/key.pub /sshpub/key.pub
+# The other containers mount only ./sshpub, read-only. OpenSSH StrictModes
+# rejects root's authorized key if this directory belongs to a checkout user
+# or is writable by the group, even when the key itself belongs to root.
+chown 0:0 /sshpub && chmod go-w /sshpub || exit 1
+rm -f /sshpub/key.pub || exit 1
+(umask 022 && cp /ssh/key.pub /sshpub/key.pub) || exit 1
 # a host key per container, made once: each container gets only its own
 # (./sshhost/<name>), the bot checks the public part (/ssh/host_<name>.pub)
 for n in up ng ad xr oc wp dnstt service; do
@@ -21,7 +25,16 @@ chmod 644 /certs/self_public 2>/dev/null
 if [ -s /ssh/key.pub ]; then
     # configs in place and in the current format before the other
     # containers start (they wait for php to be healthy)
-    php prepare.php || echo "prepare.php failed, see /logs/php_error" >&2
+    if php prepare.php; then
+        # ng needs the polling heartbeat below before it can accept SSH.
+        # service starts only after ng is healthy, so bootstrap from here.
+        if [ ! -s /data/ng/nginx.conf ]; then
+            php service.php nginx &
+        fi
+    else
+        echo "prepare.php failed, see /logs/php_error" >&2
+        [ -s /data/ng/nginx.conf ] || exit 1
+    fi
     # the web pools run as their own users (system/php-fpm.conf); both
     # processes are started again if they stop, the bot also if its loop
     # hangs (no heartbeat for 10 minutes)

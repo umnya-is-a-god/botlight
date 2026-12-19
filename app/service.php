@@ -10,6 +10,23 @@ require __DIR__ . '/i18n.php';
 
 $bot = new Bot($c['key'], $i);
 
+// First boot only, from the php container. Do not start the regular
+// service tasks (including certificate issuance) before upstream is up.
+if (PHP_SAPI === 'cli' && ($argv[1] ?? '') === 'nginx') {
+    $deadline = time() + 60;
+    do {
+        if ($bot->bootstrapNginx()) {
+            exit(0);
+        }
+        if (!is_file(BOT_DATA . '/ng/nginx.conf.pending')) {
+            break;
+        }
+        sleep(1);
+    } while (time() < $deadline);
+    fwrite(STDERR, "Cannot activate initial nginx.conf, see /logs/php_error and ng logs\n");
+    exit(1);
+}
+
 // A targeted port change recreates only DNSTT. Restore its runtime
 // configuration without running the other startup steps or sending a menu.
 if (PHP_SAPI === 'cli' && ($argv[1] ?? '') === 'dnstt') {

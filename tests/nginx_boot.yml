@@ -1,0 +1,13 @@
+# Use the production dependency graph and health checks in an isolated CI network.
+networks:
+  default:
+    internal: true
+  xray:
+    internal: true
+services:
+  ng:
+    ports: !reset []
+  up:
+    ports: !reset []
+  oc:
+    ports: !reset []
