@@ -77,7 +77,7 @@ trait BotRemote
         ] as $path => $service) {
             $file = BOT_DATA . '/' . $path;
             clearstatcache();
-            if (!is_file("$file.pending") || ($service === 'oc' && ($this->ocDisabled() || !is_file('/certs/cert_public')))) {
+            if (!is_file("$file.pending") || ($service === 'oc' && ($this->ocDisabled() || !$this->ocHasCertificate()))) {
                 continue;
             }
             $syncPath = bot_lock($file, function () use ($file, $service) {
@@ -88,9 +88,7 @@ trait BotRemote
                 $content = bot_read("$file.pending");
                 // Leave the candidate in place until the validator responds.
                 if ($service === 'oc') {
-                    if ($this->restartOcserv($content) && preg_match('~^camouflage_secret\s*=\s*"([^"\n]*)"~m', $content, $m)) {
-                        $this->setSecret('oc_camouflage', $m[1]);
-                    }
+                    $this->applyPendingOcserv($content);
                 } elseif ($service === 'ad') {
                     $this->stopAd();
                     try {

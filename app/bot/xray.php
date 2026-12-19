@@ -247,6 +247,25 @@ trait BotXray
         return $this->sshRun('sh /scripts/xray_service.sh check && test -s /run/xray.pid', 'xr')['rc'] === 0;
     }
 
+    private function vlessReady(?array $config = null): ?bool
+    {
+        if ($this->listening('xr')) {
+            return true;
+        }
+        try {
+            $config ??= $this->getXray();
+        } catch (RuntimeException $e) {
+            return false;
+        }
+        // The supervisor intentionally stops Xray with an empty client list.
+        // Its check must still confirm the firewall and the idle state.
+        if (($config['inbounds'][0]['settings']['clients'] ?? null) === []
+            && $this->sshRun('sh /scripts/xray_service.sh check && test ! -s /run/xray.pid', 'xr')['rc'] === 0) {
+            return null;
+        }
+        return false;
+    }
+
     public function addXrUser()
     {
         $this->prompt($this->i18n('enter name'), $this->i18n('enter name:uuid [,name:uuid]'), 'addxrus');
@@ -868,6 +887,10 @@ trait BotXray
         $c      = $this->getXray();
         $p      = $this->getPacConf();
         $text[] = $this->i18n('Menu') . ' -> ' . $this->i18n('xray');
+        $ready = $this->vlessReady($c);
+        if (!$ready) {
+            $text[] = $this->serviceLight($ready) . ' ' . $this->i18n($ready === null ? 'vless first user' : 'vless unavailable');
+        }
         if (!empty($c['inbounds'][0]['streamSettings']['realitySettings']['serverNames'][0])) {
             $text[] = "fake domain: <code>{$c['inbounds'][0]['streamSettings']['realitySettings']['serverNames'][0]}</code>";
         }

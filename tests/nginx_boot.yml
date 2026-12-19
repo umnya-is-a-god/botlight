@@ -11,3 +11,5 @@ services:
     ports: !reset []
   oc:
     ports: !reset []
+    # Test the daemon and control channel without a client tunnel on the runner.
+    devices: !reset []

@@ -22,7 +22,12 @@ class MonitorBot extends Bot
     public function hostCommand($cmd, $draft) { $this->commands[] = [$cmd, $draft]; }
     public array $ocUsers = ['test'];
     public function getClientsOc() { return $this->ocUsers; }
-    public function secret(string $name): string { return ''; }
+    public array $credentials = ['ocserv' => 'fake-password', 'oc_camouflage' => 'fake-link-secret'];
+    public bool $ocCert = true;
+    public array $listeners = ['xr' => true, 'oc' => true];
+    public function secret(string $name): string { return $this->credentials[$name] ?? ''; }
+    protected function ocHasCertificate(): bool { return $this->ocCert; }
+    protected function listening(string $service): bool { return $this->listeners[$service]; }
     public bool $dot = false;
     public function gitState(): array { return ['behind' => 0, 'branch' => 'dev']; }
     public function portSwitches(): array { return ['ad' => $this->dot, 'dnstt' => false]; }
@@ -40,6 +45,7 @@ class MonitorBot extends Bot
 require __DIR__ . '/../app/i18n.php';
 putenv('VER=1.2.3');
 $b = new MonitorBot('', $i);
+$b->settings += ['oc_domain' => 'vpn', 'domain' => 'example.org', 'adminhash' => 'test'];
 $b->ocOff = false;
 [$menu] = $b->menu(return: true);
 check('menu shows both 443 indicators and no nginx', !str_contains($menu, 'nginx')
@@ -50,9 +56,59 @@ $b->dot = true;
 $b->language = 'ru';
 [$menu] = $b->menu(return: true);
 check('stopped OC and enabled DoT', str_contains($menu, "🔴 OpenConnect  🔴 выключено\n🟢 AdGuard      🟢 853"));
+
+// Keep the cached status deliberately stale through the setup transitions.
+$setup = new class('', $i) extends MonitorBot {
+    public array $clients = [];
+    public ?int $idleCheck = 0;
+    public function getXray() { return ['inbounds' => [['settings' => ['clients' => $this->clients]]]]; }
+    public function getXrayStats() { return []; }
+    public function sshRun($cmd, $service, $wait = true, $log = '/dev/null'): array
+    {
+        return ['rc' => $service === 'xr' && str_contains($cmd, 'xray_service.sh check') ? $this->idleCheck : null,
+            'out' => '', 'err' => ''];
+    }
+};
+$setup->input = ['chat' => 1, 'from' => 1, 'message_id' => 42];
+$setup->settings = $b->settings;
+$setup->listeners = ['xr' => false, 'oc' => false];
+$setup->credentials = [];
+$setup->ocOff = false;
+check('empty services wait despite a green cache', str_contains($setup->menu(return: true)[0],
+    "🟡 Vless        🟢 443\n🟡 OpenConnect  🟢 443"));
+$setup->xray();
+check('VLESS explains idle', str_contains($setup->calls[0][1]['text'], '🟡 Add the first user'));
+$setup->idleCheck = 1;
+check('a broken supervisor is red even without users', str_contains($setup->menu(return: true)[0], '🔴 Vless'));
+$setup->clients = [['email' => 'demo']];
+$setup->idleCheck = 0;
+check('configured but down is red', str_contains($setup->menu(return: true)[0], '🔴 Vless'));
+$setup->listeners['xr'] = true;
+check('first client starts VLESS', str_contains($setup->menu(return: true)[0], '🟢 Vless'));
+$setup->language = 'ru';
+$oc = $setup->ocMenu();
+check('OC waiting keeps the stop button', $oc['data'][0][0] === ['text' => '🟡 вкл', 'callback_data' => '/ocPower stop']
+    && str_contains($oc['text'], 'Задайте пароль и секретное слово'));
+$setup->ocOff = true;
+check('disabled wins over incomplete setup', str_contains($setup->menu(return: true)[0], '🔴 OpenConnect  🔴 выключено'));
+$setup->ocOff = false;
+$setup->credentials['ocserv'] = 'fake-password';
+$setup->listeners['oc'] = true;
+check('an open port cannot substitute for link setup', str_contains($setup->ocMenu()['text'], 'Задайте секретное слово')
+    && str_contains($setup->menu(return: true)[0], '🟡 OpenConnect'));
+$setup->credentials['oc_camouflage'] = 'fake-link-secret';
+$setup->ocCert = false;
+check('OC explains missing TLS', str_contains($setup->ocMenu()['text'], 'TLS-сертификат'));
+$setup->ocCert = true;
+$setup->listeners['oc'] = false;
+check('OC failure keeps the stop action', str_contains($setup->menu(return: true)[0], '🔴 OpenConnect  🟢 443')
+    && $setup->ocMenu()['data'][0][0] === ['text' => '🔴 вкл · не отвечает', 'callback_data' => '/ocPower stop']);
+$setup->listeners['oc'] = true;
+check('working OC clears the hint', $setup->ocMenu()['data'][0][0]['text'] === '🟢 вкл'
+    && !str_contains($setup->ocMenu()['text'], 'Задайте'));
+
 $b->language = 'en';
 $b->input = ['chat' => 1, 'from' => 1, 'message_id' => 7, 'callback_id' => 1, 'callback' => '/ocPower stop', 'message' => ''];
-$b->settings += ['oc_domain' => 'vpn', 'domain' => 'example.org', 'adminhash' => 'test'];
 $b->ocOff = false;
 $b->language = 'ru';
 check('OC status in Russian', $b->ocMenu(false)['data'][0][0]['text'] === '🟢 вкл'
@@ -119,7 +175,7 @@ check('successful widget hides fallback and error', !preg_match('/INPUT_MEDIA_WI
 check('size limits', strlen($request['chat_data']) <= 1024 && strlen($request['html']) <= 32768);
 $services = json_decode($request['chat_data'], true)['services'];
 check('no nginx in widget', !array_key_exists('nginx', $services));
-check('service status distinguishes disabled', $services['OC'] === null && $services['VLESS'] && !$services['WARP']);
+check('disabled OC is red in the widget', $services['OC'] === false && $services['VLESS'] && !$services['WARP']);
 $b->reply = ['ok' => false, 'error_code' => 429, 'parameters' => ['retry_after' => 120]];
 $b->updateMetricsWidget();
 check('edits existing widget and respects flood control', $b->calls[2][0] === 'editMessageWidgetData'
@@ -420,6 +476,16 @@ set_error_handler(function ($level, $error) {
 });
 $tap('/exitHttps');
 check('an alert is the only callback answer', count($bot->calls) === 1 && $bot->calls[0][1]['show_alert']);
+$bot->credentials = [];
+foreach (['/addOcUser', '/renameOcUser ' . $bot->shortId('test')] as $command) {
+    $tap($command);
+    check('no persistent password warning for ' . $command, array_column($bot->calls, 0) === ['answerCallbackQuery']
+        && $bot->calls[0][1]['show_alert'] && str_contains($bot->calls[0][1]['text'], 'OpenConnect password'));
+}
+$bot->credentials = ['ocserv' => 'fake-password', 'oc_camouflage' => 'fake-link-secret'];
+$tap('/addOcUser');
+check('OC asks for a name once a password is set', isset($_SESSION['reply'][55]) && $_SESSION['reply'][55]['callback'] === 'addocus');
+$_SESSION = [];
 $tap('/menu pac');
 check('legacy PAC button only renders once', array_column($bot->calls, 0) === ['editMessageText', 'answerCallbackQuery']);
 $bot->limit = 1;

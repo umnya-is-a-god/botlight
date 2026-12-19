@@ -38,7 +38,7 @@ function draw() {
     services.textContent = '';
     for (const [name,ok] of Object.entries(m.services || {})) {
         const badge = document.createElement('span');
-        badge.textContent = (ok == null ? '— ' : ok ? '🟢 ' : '🔴 ') + name;
+        badge.textContent = (ok == null ? '🟡 ' : ok ? '🟢 ' : '🔴 ') + name;
         services.appendChild(badge);
     }
 }

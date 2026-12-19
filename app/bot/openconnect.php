@@ -21,6 +21,9 @@ trait BotOpenconnect
 
     public function addOcUser()
     {
+        if ($this->secret('ocserv') === '') {
+            return $this->answer($this->input['callback_id'], $this->i18n('oc password first'), true);
+        }
         $this->prompt($this->i18n('enter name'), $this->i18n('enter name'), 'addocus');
     }
 
@@ -43,7 +46,7 @@ trait BotOpenconnect
     public function restartOcserv($conf)
     {
         // ocserv -t loads the certificate. Without it, keep a candidate.
-        $test = is_file('/certs/cert_public') ? 'ocserv -t -c %s' : '';
+        $test = $this->ocHasCertificate() ? 'ocserv -t -c %s' : '';
         if (!$this->applyConfig(BOT_DATA . '/ocserv/ocserv.conf', $this->ocservConf((string) $conf), 'oc', $test)) {
             return false;
         }
@@ -51,7 +54,6 @@ trait BotOpenconnect
             return true;
         }
         $this->ssh('pkill ocserv', 'oc');
-        $pac = $this->getPacConf();
         if ($this->secret('ocserv') !== '' && !empty($this->getHashSubdomain('oc'))) {
             $start = $this->sshRun('ocserv -c /etc/ocserv/ocserv.conf', 'oc');
             $running = $this->sshRun('sleep 1; pgrep ocserv > /dev/null', 'oc')['rc'];
@@ -68,6 +70,35 @@ trait BotOpenconnect
             }
         }
         return true;
+    }
+
+    // On first boot ocserv could not load a certificate yet. Reloading
+    // alone cannot start it. Use the same validated candidate as cron.
+    private function applyPendingOcserv(string $content): bool
+    {
+        if (!$this->restartOcserv($content)) {
+            return false;
+        }
+        if (preg_match('~^camouflage_secret\s*=\s*"([^"\n]*)"~m', $content, $m)) {
+            $this->setSecret('oc_camouflage', $m[1]);
+        }
+        return true;
+    }
+
+    private function ocCertificateInstalled(): void
+    {
+        if ($this->ocDisabled()) {
+            return;
+        }
+        $file = BOT_DATA . '/ocserv/ocserv.conf';
+        bot_lock($file, function () use ($file) {
+            clearstatcache();
+            $pending = "$file.pending";
+            if (is_file($pending) && !is_link($pending) && $this->applyPendingOcserv(bot_read($pending))) {
+                return;
+            }
+            $this->ssh('occtl reload', 'oc');
+        });
     }
 
 
@@ -150,6 +181,35 @@ trait BotOpenconnect
         return is_dir('/update/oc.disabled');
     }
 
+    protected function ocHasCertificate(): bool
+    {
+        return is_file('/certs/cert_public') && is_file('/certs/cert_private');
+    }
+
+    // The container can be enabled before the VPN has login settings.
+    // Only the name of the missing setting is used in the UI.
+    private function ocSetupHint(): string
+    {
+        $password = $this->secret('ocserv') !== '';
+        $needsSecret = $this->secret('oc_camouflage') === ''
+            && !preg_match('~^\s*camouflage\s*=\s*false\b~mi', (string) @file_get_contents(BOT_DATA . '/ocserv/ocserv.conf'));
+        if (!$password) {
+            return $needsSecret ? 'oc credentials needed' : 'oc password first';
+        }
+        if (empty($this->getPacConf()['domain'])) {
+            return 'oc domain needed';
+        }
+        if (!$this->ocHasCertificate()) {
+            return 'oc cert needed';
+        }
+        return $needsSecret ? 'oc secret needed' : '';
+    }
+
+    private function ocReady(string $hint): ?bool
+    {
+        return $hint === '' ? $this->listening('oc') : null;
+    }
+
     // A delayed host response must not reopen a menu the user has left.
     private ?array $ocPending = null;
 
@@ -199,7 +259,8 @@ trait BotOpenconnect
         }
         $this->ocPending = null;
         $actual = $this->ocDisabled();
-        if ($pending['shown'] !== $actual && $pending['id']) {
+        // After a start the container may be running but ocserv might not be.
+        if ($pending['id'] && ($pending['shown'] !== $actual || !$actual)) {
             $this->editOcSwitch($chat, $pending['id'], $actual, $pending['page']);
         }
     }
@@ -209,21 +270,35 @@ trait BotOpenconnect
         $domain = $this->getDomain();
         $text[] = $this->i18n('Menu') . ' -> ' . $this->i18n('ocserv');
         $disabled ??= $this->ocDisabled();
+        $hint = $this->ocSetupHint();
+        if ($hint !== '') {
+            $text[] = $this->i18n($hint);
+        }
         if (is_file(BOT_DATA . '/ocserv/ocserv.conf.pending')) {
             $text[] = $this->i18n('config pending');
         }
         $data = [];
         if ($this->isMainAdmin()) {
+            $ready = $disabled ? false : $this->ocReady($hint);
+            if (!$disabled && !$ready && $this->ocPending) {
+                $ready = null;
+            }
+            $label = $this->serviceLight($ready) . ' ' . $this->i18n($disabled ? 'state off' : 'state on');
+            if (!$disabled && $ready === false) {
+                $label .= ' · ' . $this->i18n('oc unavailable');
+            }
             $data[] = [[
-                'text' => $this->i18n($disabled ? 'off' : 'on') . ' ' . $this->i18n($disabled ? 'state off' : 'state on'),
+                'text' => $label,
                 'callback_data' => ($disabled ? '/ocPower start' : '/ocPower stop') . ($page ? " $page" : ''),
             ]];
         }
         // the login link (with the camouflage secret) and the password: in
         // the Mini App (secrets), here only masked
         $oc     = $this->getHashSubdomain('oc');
-        $text[] = "https://$oc.$domain/?" . $this->mask($this->secret('oc_camouflage'));
-        $text[] = 'password: ' . $this->mask($this->secret('ocserv'));
+        $secret = $this->secret('oc_camouflage');
+        $password = $this->secret('ocserv');
+        $text[] = "https://$oc.$domain/" . ($secret === '' ? '' : '?' . $this->mask($secret));
+        $text[] = 'password: ' . ($password === '' ? '—' : $this->mask($password));
         [$down, $up] = $this->ocUserTraffic(null);
         $text[] = '↓' . $this->getBytes($down) . '  ↑' . $this->getBytes($up);
         $data[] = [
@@ -523,6 +598,9 @@ trait BotOpenconnect
 
     public function renameOcUser(string $i)
     {
+        if ($this->secret('ocserv') === '') {
+            return $this->answer($this->input['callback_id'], $this->i18n('oc password first'), true);
+        }
         $this->prompt($this->i18n('enter name'), $this->i18n('enter name'), 'renOcUs', [$i]);
     }
 
@@ -545,8 +623,7 @@ trait BotOpenconnect
             return $this->ocUser($i);
         }
         if (($pass = $this->secret('ocserv')) === '') {
-            $this->send($this->input['chat'], 'set the OpenConnect password first');
-            return $this->ocUser($i);
+            return $this->menu('oc');
         }
         $this->ocPasswd([$name => $pass], [$old]);
         $this->ocTrafficRename($old, $name);
@@ -604,7 +681,6 @@ trait BotOpenconnect
         }
         if (($pass = $this->secret('ocserv')) === '') {
             // a user without the shared password could log in with an empty one
-            $this->send($this->input['chat'], 'set the OpenConnect password first');
             return $this->menu('oc');
         }
         $this->ocPasswd([$user => $pass]);

@@ -314,8 +314,7 @@ trait BotDomain
         bot_write('/certs/cert_public', $chain, 0644);
         $this->adguardSync();
         $this->cloakNginx();
-        // ocserv reads the certificate again on reload
-        $this->ssh('occtl reload', 'oc');
+        $this->ocCertificateInstalled();
     }
 
     /**

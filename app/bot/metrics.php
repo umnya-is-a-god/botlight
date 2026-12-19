@@ -170,8 +170,8 @@ trait BotMetrics
         }
         $m = $this->serverMetrics();
         $m['services'] = [
-            'VLESS' => !empty($st['xray']),
-            'OC' => $this->ocDisabled() ? null : !empty($st['ocserv']),
+            'VLESS' => $st['xray'],
+            'OC' => $this->ocDisabled() ? false : $st['ocserv'],
             'AdGuard' => !empty($st['adguard']),
             'WARP' => $this->cachedWarpStatus() !== 'off',
         ];
