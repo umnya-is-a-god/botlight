@@ -27,6 +27,18 @@ trait BotMenu
         return $buttons;
     }
 
+    // Keep short menus unchanged. Only page lists that could overflow
+    // Telegram's keyboard limit, preserving template names as keys.
+    private function menuPage(array $items, int $page, int $size, string $command): array
+    {
+        $pages = (int) ceil(count($items) / $size);
+        $page = max(0, min($page, $pages - 1));
+        return [
+            array_slice($items, $page * $size, $size, true),
+            $pages > 1 ? $this->pageButtons($command, $page, $pages) : [],
+        ];
+    }
+
     public function enterPage()
     {
         $this->prompt($this->i18n('enter limit on page'), $this->i18n('enter limit on page'), 'setPage');
@@ -115,6 +127,9 @@ trait BotMenu
 
     public function menu($type = false, $arg = false, $return = false)
     {
+        if ($type === 'pac') {
+            return $this->pacMenu((int) $arg);
+        }
         $conf   = $this->getPacConf();
         $domain = ($conf['domain'] ?? null) ?: $this->ip;
         $hash   = $this->getHashBot();
@@ -237,11 +252,10 @@ trait BotMenu
                     ],
                 )
             ],
-            'pac'          => $type == 'pac'     ? $this->pacMenu((int) $arg)              : false,
             'adguard'      => $type == 'adguard' ? $this->adguardMenu((int) $arg)          : false,
             'config'       => $type == 'config'  ? $this->configMenu()                     : false,
             'lang'         => $type == 'lang'    ? $this->menuLang()                       : false,
-            'oc'           => $type == 'oc'      ? $this->ocMenu()                         : false,
+            'oc'           => $type == 'oc'      ? $this->ocMenu(page: (int) $arg)         : false,
             'mirror'       => $type == 'mirror'  ? $this->mirrorMenu()                     : false,
             'update'       => $type == 'update'  ? $this->updatebot()                      : false,
         ];
@@ -266,7 +280,7 @@ trait BotMenu
             return [$text, $data];
         }
 
-        if (!empty($this->input['callback_id'])) {
+        if (!empty($this->input['callback_id']) || !empty($this->input['reply'])) {
             $this->update(
                 $this->input['chat'],
                 $this->input['message_id'],

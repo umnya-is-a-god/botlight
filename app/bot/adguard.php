@@ -275,7 +275,8 @@ trait BotAdguard
     {
         exec('JSON=1 dnslookup ' . implode(' ', array_map('escapeshellarg', preg_split('~\s+~', trim($dns)))), $out, $code);
         // a message of its own, the menu goes back in place
-        $this->send($this->input['chat'], mb_substr(($code ? '' : "JSON=1 dnslookup $dns\n") . implode("\n", $out), 0, 4000), mode: false);
+        $result = trim(($code ? '' : "JSON=1 dnslookup $dns\n") . implode("\n", $out));
+        $this->send($this->input['chat'], $result === '' ? $this->i18n('dns check failed') : mb_substr($result, 0, 4000), mode: false);
         $this->menu('adguard');
     }
 

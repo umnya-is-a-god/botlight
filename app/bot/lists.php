@@ -36,7 +36,7 @@ trait BotLists
         if ($type === 'includelist') {
             unset($_SESSION['pacSearch']);
         }
-        $this->setPacConf($p);
+        $this->saveMenuList($type, $p);
         $this->backXtlsList($type);
     }
 
@@ -54,7 +54,7 @@ trait BotLists
         if ($type === 'warplist') {
             return $this->routes(); // reply to a prompt from an older menu
         }
-        $page = 0;
+        $last = null;
         if ($type == 'rulessetlist' && !preg_match('~^.+:.+:https?://.+~', $domains)) {
             $this->send($this->input['from'], 'wrong pattern, enter [direct|block|proxy|custom outbound]:time:URL');
             return;
@@ -72,13 +72,16 @@ trait BotLists
                         continue;
                     }
                     $conf[$type][] = $v;
+                    $last = $v;
                 } elseif ($type == 'rulessetlist' || $this->validIpOrCidr($v)) {
                     $conf[$type][$v] = true;
+                    $last = $v;
                 } elseif (($a = idn_to_ascii($v)) === false || $a === '') {
                     // not a name idn_to_ascii can convert: told, not added as ""
                     $wrong[] = $v;
                 } else {
                     $conf[$type][$a] = true;
+                    $last = $a;
                 }
             }
             if ($wrong) {
@@ -89,21 +92,69 @@ trait BotLists
             }
             $conf[$type] ??= [];
             ksort($conf[$type]);
-            $this->setPacConf($conf);
-            $page = (int) floor(array_search($v, array_keys($conf[$type])) / $this->limit);
+            $this->saveMenuList($type, $conf);
         }
-        $page = $page ?: -2;
-        $this->backXtlsList($type, $page);
+        $this->backXtlsList($type, focus: $last);
     }
 
-    public function backXtlsList($type, $page = 0)
+    // Xray reads the block list from PAC during normalization. Use the same
+    // lock order as the bridge settings, and undo a rejected change before
+    // rendering the list. A stale button or failed import needs no restart.
+    private function saveMenuList(string $type, array $settings): void
     {
+        if ($type !== 'blocklist') {
+            $this->setPacConf($settings);
+            return;
+        }
+        $this->withXrayLock(fn() => bot_lock($this->pac, function () use ($settings) {
+            $before = $next = $this->getPacConf();
+            if (($before['blocklist'] ?? []) === ($settings['blocklist'] ?? [])) {
+                return;
+            }
+            if (isset($settings['blocklist'])) {
+                $next['blocklist'] = $settings['blocklist'];
+            } else {
+                unset($next['blocklist']);
+            }
+            $this->setPacConf($next);
+            $applied = false;
+            try {
+                $applied = $this->xrayUpdateRules();
+            } finally {
+                if (!$applied) {
+                    $this->setPacConf($before);
+                }
+            }
+        }));
+    }
+
+    // Two buttons per entry. Reserve ten of Telegram's 100 for navigation,
+    // search and bulk actions. Rule URLs also appear in the message body.
+    private function listPageSize(array $rules = []): int
+    {
+        $size = max(1, min((int) $this->limit, 45));
+        foreach ($rules as $rule => $_) {
+            $size = min($size, max(1, intdiv(3500, strlen((string) $rule) + 1)));
+        }
+        return $size;
+    }
+
+    public function backXtlsList($type, $page = 0, ?string $focus = null)
+    {
+        $addresses = in_array($type, ['white', 'deny'], true);
+        if ($addresses) {
+            $this->syncDeny(); // sorts and deduplicates before finding the page
+        }
+        if ($focus !== null) {
+            $entries = $this->getPacConf()[$type] ?? [];
+            $index = array_search($focus, $addresses ? array_values($entries) : array_keys($entries), true);
+            $page = intdiv((int) $index, $this->listPageSize($type === 'rulessetlist' ? $entries : []));
+        }
         switch ($type) {
             case 'includelist':
                 $this->pacMenu($page);
                 break;
             case 'blocklist':
-                $this->xrayUpdateRules();
                 $this->xtlsblock($page);
                 break;
             case 'rulessetlist':
@@ -111,7 +162,6 @@ trait BotLists
                 break;
             case 'white':
             case 'deny':
-                $this->syncDeny();
                 $this->denyList($page, $type == 'white' ? 1 : 0);
                 break;
         }
@@ -154,18 +204,8 @@ trait BotLists
         if ($type === 'includelist') {
             unset($_SESSION['pacSearch']);
         }
-        $this->setPacConf($c);
-        switch ($type) {
-            case 'includelist':
-                $this->pacMenu();
-                break;
-            case 'blocklist':
-                $this->xtlsblock();
-                break;
-            case 'rulessetlist':
-                $this->xtlsrulesset();
-                break;
-        }
+        $this->saveMenuList($type, $c);
+        $this->backXtlsList($type);
     }
 
     public function deleteAll($type)
@@ -312,18 +352,19 @@ trait BotLists
             $data[] = $search;
         }
         if (!empty($domains)) {
-            $all     = (int) ceil(count($domains) / $this->limit);
+            $limit   = $this->listPageSize($type === 'rulessetlist' ? $domains : []);
+            $all     = (int) ceil(count($domains) / $limit);
             $page    = min($page, $all - 1);
             $page    = $page < 0 ? $all - 1 : $page;
-            $domains = array_slice($domains, $page * $this->limit, $this->limit, true);
-            $i = 0;
+            $domains = array_slice($domains, $page * $limit, $limit, true);
             foreach ($domains as $k => $v) {
                 if ($type == 'rulessetlist') {
-                    $text[] = "<blockquote><code>" . htmlspecialchars((string) $k) . "</code></blockquote>";
+                    $text[] = "<blockquote><code>" . htmlspecialchars(mb_strcut((string) $k, 0, 3500)) . "</code></blockquote>";
                 }
+                $label = $type === 'rulessetlist' ? $k : (idn_to_utf8((string) $k) ?: $k);
                 $data[] = [
                     [
-                        'text'          => $this->i18n($v ? 'on' : 'off') . ' ' . ($basename ? basename($k) . ' ' : '') . ($type == 'rulessetlist' ? $k : idn_to_utf8($k)),
+                        'text'          => $this->i18n($v ? 'on' : 'off') . ' ' . mb_strimwidth(($basename ? basename($k) . ' ' : '') . $label, 0, 96, '…'),
                         'callback_data' => "/change$type " . $this->shortId((string) $k) . " $page",
                     ],
                     [
@@ -331,7 +372,6 @@ trait BotLists
                         'callback_data' => "/delete$type " . $this->shortId((string) $k) . " $page",
                     ],
                 ];
-                $i++;
             }
             if ($all > 1) {
                 $data[] = $this->pageButtons("/$menu", $page, $all);
@@ -382,7 +422,7 @@ trait BotLists
                 break;
             }
         }
-        $this->setPacConf($conf);
+        $this->saveMenuList($type, $conf);
         $this->backXtlsList($type, $page);
     }
 }

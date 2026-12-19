@@ -96,7 +96,11 @@ trait BotDnstt
 
     public function dnsttDownload()
     {
-        $this->sendFile($this->input['from'], curl_file_create(BOT_DATA . '/dnstt/server.pub'));
+        $file = BOT_DATA . '/dnstt/server.pub';
+        if (!is_readable($file) || !filesize($file)) {
+            return $this->answer($this->input['callback_id'], $this->i18n('dnstt key unavailable'), true);
+        }
+        $this->sendFile($this->input['from'], curl_file_create($file));
     }
 
     public function dnstt($update = false)
@@ -105,11 +109,13 @@ trait BotDnstt
         $pubkey = (string) @file_get_contents(BOT_DATA . '/dnstt/server.pub');
         $text[] = "dnstt";
         if (!empty($c['dnsttDomain']) && $this->secret('dnsttPassword') !== '') {
-            $text[] = "<pre>set the NS record for {$c['dnsttDomain']}: tns.{$c['domain']}\nset A record for tns.{$c['domain']}: {$this->ip}</pre>";
+            if (!empty($c['domain'])) {
+                $text[] = "<pre>set the NS record for {$c['dnsttDomain']}: tns.{$c['domain']}\nset A record for tns.{$c['domain']}: {$this->ip}</pre>";
+            }
             // the password: in the Mini App (secrets)
             $text[] = 'account: <code>vpnbot</code>, password: ' . $this->mask($this->secret('dnsttPassword'));
             $text[] = "server name: <code>{$c['dnsttDomain']}</code>";
-            $text[] = "public key: <code>$pubkey</code>";
+            $text[] = $pubkey === '' ? $this->i18n('dnstt key unavailable') : "public key: <code>$pubkey</code>";
             $data[] = [
                 [
                     'text'          => $this->i18n('download pubkey'),

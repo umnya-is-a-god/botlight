@@ -146,6 +146,14 @@ foreach (['Reality', 'Websocket', 'xhttp'] as $transport) {
         && !in_array([], $b->buttons, true));
 }
 $b->pacData['transport'] = 'Reality';
+$disabled = clone $b;
+$qr = $disabled->linkXray(0, 2);
+$disabled->xr['inbounds'][0]['settings']['clients'][0]['off'] = $uid;
+$disabled->xr['inbounds'][0]['settings']['clients'][0]['id'] = $b->uuid();
+$disabled->userXr(0);
+check('disabled profile keeps its real links and QR without opening a disabled endpoint',
+    str_starts_with($disabled->linkXray(0), "vless://$uid@") && $disabled->linkXray(0, 2) === $qr
+    && !str_contains(json_encode($disabled->buttons), 'web_app'));
 $b->xr['outbounds'][] = $b->parseExit('West_123-ABC', $url);
 $click("/ex u$uid node-West_123-ABC");
 check('mixed-case name can be selected for a user', ($b->xr['inbounds'][0]['settings']['clients'][0]['serverExit'] ?? '') === 'node-West_123-ABC'
@@ -248,7 +256,38 @@ check('exit HTTPS setup prompt', str_contains(json_encode($b->buttons), 'exitHtt
 $b->pacData['letsencrypt'] = 'letsencrypt';
 $b->xray();
 check('owner Mini App', in_array($panel . 'exits', array_column(array_column(array_merge(...$b->buttons), 'web_app'), 'url'), true));
+$blocks = clone $b;
+$blocks->pacData['blocklist'] = ['blocked.example.org' => true];
+$blocks->xrayUpdateRules();
+$changes = $blocks->changes;
+$blocked = fn() => str_contains(json_encode($blocks->xr['routing']['rules']), 'blocked.example.org');
+$blocks->input['callback'] = '/deleteAll blocklist';
+$blocks->action();
+check('block list stays active until confirmed', $blocked() && $changes === $blocks->changes
+    && $blocks->buttons[0][0]['callback_data'] === '/deleteYes blocklist');
+$blocks->input['callback'] = $blocks->buttons[0][0]['callback_data'];
+$blocks->reject = true;
+$blocks->action();
+check('rejected clear keeps the old list and rules', $blocked() && !empty($blocks->pacData['blocklist'])
+    && $blocks->changes === $changes);
+$blocks->reject = false;
+$blocks->action();
+check('delete all removes Xray blocks immediately', !$blocked() && $blocks->changes === $changes + 1
+    && empty($blocks->pacData['blocklist']) && $blocks->buttons[0][0]['callback_data'] === '/include blocklist');
+$blocks->action();
+check('repeated clear skips restart', $blocks->changes === $changes + 1);
+
 $pages = clone $b;
+$pages->limit = 100;
+$pages->xr['inbounds'][0]['settings']['clients'] = array_map(fn($i) => [
+    'id' => $pages->uuid(), 'email' => "user$i",
+], range(1, 101));
+$pages->xray();
+check('large VLESS keyboard fits with navigation', count(array_merge(...$pages->buttons)) <= 100
+    && str_contains(json_encode($pages->buttons), 'xray 1'));
+$pages->input['callback'] = '/xray 1';
+$pages->action();
+check('last VLESS profile accessible', str_contains(json_encode($pages->buttons), 'user101 '));
 $pages->limit = 1;
 $pages->xr['inbounds'][0]['settings']['clients'] = array_map(fn($i) => [
     'id' => $pages->uuid(), 'email' => "user$i", 'off' => $i === 4,

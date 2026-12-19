@@ -86,10 +86,14 @@ trait BotOpenconnect
             $pac["oc_domain"] = $domain;
         }
         $this->setPacConf($pac);
+        // addDomain() applies the saved label once a base domain exists.
+        if (empty($pac['domain'])) {
+            return $this->menu('oc');
+        }
         $this->chocdomain($pac['domain']);
         $this->setUpstreamDomainOcserv($pac['domain']);
         // the OpenConnect name is in the certificate: a new one with it
-        if (($pac['letsencrypt'] ?? '') === 'letsencrypt' && !empty($pac['domain'])) {
+        if (($pac['letsencrypt'] ?? '') === 'letsencrypt') {
             $this->certTask(newName: true);
         }
         $this->menu('oc');
@@ -149,7 +153,7 @@ trait BotOpenconnect
     // A delayed host response must not reopen a menu the user has left.
     private ?array $ocPending = null;
 
-    public function ocPower(string $action)
+    public function ocPower(string $action, int $page = 0)
     {
         if (!$this->mainAdminOnly()) {
             return;
@@ -159,22 +163,22 @@ trait BotOpenconnect
         }
         $start = $action === 'start';
         if ($start !== $this->ocDisabled()) {
-            return $this->menu('oc');
+            return $this->menu('oc', $page);
         }
         $chat = (int) $this->input['chat'];
         $id = (int) $this->input['message_id'];
         $this->hostCommand($start ? '5' : '4', null);
         // Show the requested switch position immediately. The host can
         // reject it, in which case we restore the actual position below.
-        $this->ocPending = ['chat' => $chat, 'id' => $id, 'until' => time() + 60, 'shown' => null];
-        if ($this->editOcSwitch($chat, $id, !$start)) {
+        $this->ocPending = ['chat' => $chat, 'id' => $id, 'until' => time() + 60, 'shown' => null, 'page' => $page];
+        if ($this->editOcSwitch($chat, $id, !$start, $page)) {
             $this->ocPending['shown'] = !$start;
         }
     }
 
-    private function editOcSwitch(int $chat, int $id, bool $disabled): bool
+    private function editOcSwitch(int $chat, int $id, bool $disabled, int $page): bool
     {
-        $menu = $this->ocMenu($disabled);
+        $menu = $this->ocMenu($disabled, $page);
         $r = $this->request('editMessageReplyMarkup', [
             'chat_id' => $chat,
             'message_id' => $id,
@@ -196,11 +200,11 @@ trait BotOpenconnect
         $this->ocPending = null;
         $actual = $this->ocDisabled();
         if ($pending['shown'] !== $actual && $pending['id']) {
-            $this->editOcSwitch($chat, $pending['id'], $actual);
+            $this->editOcSwitch($chat, $pending['id'], $actual, $pending['page']);
         }
     }
 
-    public function ocMenu(?bool $disabled = null)
+    public function ocMenu(?bool $disabled = null, int $page = 0)
     {
         $domain = $this->getDomain();
         $text[] = $this->i18n('Menu') . ' -> ' . $this->i18n('ocserv');
@@ -212,7 +216,7 @@ trait BotOpenconnect
         if ($this->isMainAdmin()) {
             $data[] = [[
                 'text' => $this->i18n($disabled ? 'off' : 'on') . ' ' . $this->i18n($disabled ? 'state off' : 'state on'),
-                'callback_data' => $disabled ? '/ocPower start' : '/ocPower stop',
+                'callback_data' => ($disabled ? '/ocPower start' : '/ocPower stop') . ($page ? " $page" : ''),
             ]];
         }
         // the login link (with the camouflage secret) and the password: in
@@ -249,7 +253,7 @@ trait BotOpenconnect
             ],
             $this->secretsButton('ocserv'),
         ];
-        $clients = $this->getClientsOc();
+        [$clients, $nav] = $this->menuPage($this->getClientsOc(), $page, 44, '/ocPage');
         $st      = $this->ocTrafficState();
         foreach ($clients as $k => $v) {
             // the traffic next to the name, as in the Xray list
@@ -264,6 +268,9 @@ trait BotOpenconnect
                     'callback_data' => '/deloc ' . $this->shortId($v),
                 ],
             ];
+        }
+        if ($nav) {
+            $data[] = $nav;
         }
         $data[] = [
             [

@@ -215,6 +215,30 @@ $i = [
         'en' => 'logs',
         'ru' => 'логи',
     ],
+    'log rotation' => [
+        'en' => 'daily or over 50 MiB, up to 7 rotated copies',
+        'ru' => 'ежедневно или свыше 50 МиБ, до 7 архивных копий',
+    ],
+    'empty log' => [
+        'en' => 'The log is empty',
+        'ru' => 'Журнал пуст',
+    ],
+    'log lines cleared' => [
+        'en' => 'Log lines cleared',
+        'ru' => 'Очищено строк',
+    ],
+    'dns check failed' => [
+        'en' => 'DNS check failed. No response received.',
+        'ru' => 'Проверка DNS не удалась. Ответ не получен.',
+    ],
+    'dnstt key unavailable' => [
+        'en' => 'The DNSTT public key is unavailable. Check the DNSTT container.',
+        'ru' => 'Публичный ключ DNSTT недоступен. Проверьте контейнер DNSTT.',
+    ],
+    'profile disabled' => [
+        'en' => 'Profile disabled. Links will work when you enable it.',
+        'ru' => 'Профиль выключен. Ссылки заработают после включения.',
+    ],
     'xray'  => [
         'en' => 'Vless',
         'ru' => 'Vless',

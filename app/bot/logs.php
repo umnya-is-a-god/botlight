@@ -286,10 +286,11 @@ trait BotLogs
                     ]
                 ];
             }
-            $all  = (int) ceil(count($data) / $this->limit);
+            $limit = min($this->limit, 95); // navigation, refresh and back
+            $all  = (int) ceil(count($data) / $limit);
             $page = min($page, $all - 1);
             $page = $page < 0 ? $all - 1 : $page;
-            $data = array_slice($data ?: [], $page * $this->limit, $this->limit);
+            $data = array_slice($data, $page * $limit, $limit);
             if ($all > 1) {
                 $data[] = $this->pageButtons('/analysisIp', $page, $all);
             }
@@ -307,57 +308,72 @@ trait BotLogs
         $this->update($this->input['from'], $this->input['message_id'], count($ip) ?: 'empty', $data);
     }
 
+    // A long IPv6 subnet and the return page may not fit in 64 bytes.
+    // Resolve against the source list again so a stale tap never edits a
+    // different entry or restores one that has already been removed.
+    public function ipEntry(string $action, string $id, int $page, int $white)
+    {
+        foreach ($this->getPacConf()[$white ? 'white' : 'deny'] ?? [] as $ip) {
+            if ($this->shortId($ip) !== $id) {
+                continue;
+            }
+            return match ($action) {
+                'view'   => $this->searchLogs($ip, 'd', $page, $white),
+                'delete' => $this->allowIp($ip, $page, $white),
+                'deny'   => $this->denyIp($ip, 'd', $page, $white),
+                'white'  => $this->whiteIp($ip, 'd', $page, $white),
+            };
+        }
+        $this->denyList($page, $white);
+    }
+
     public function searchLogs($search, $fun = false, $page = 0, $white = 0)
     {
-        if (filter_var($search, FILTER_VALIDATE_IP)) {
-            // nothing goes to ipinfo.io unless the ipinfo button is pressed
-            $text = "<code>$search</code>";
-            $data[] = [
-                [
-                    'text'          => 'ipinfo.io',
-                    'callback_data' => "/ipInfo $search",
-                ],
-            ];
-            $data[] = [
-                [
-                    'text'          => $this->i18n('block'),
-                    'callback_data' => "/denyIp $search" . ($fun ? " $fun $page $white" : ''),
-                ],
-                [
-                    'text'          => $this->i18n('ignore'),
-                    'callback_data' => "/whiteIp $search" . ($fun ? " $fun $page $white" : ''),
-                ],
-            ];
-            $data[] = [
-                [
-                    'text'          => $this->i18n('all logs'),
-                    'callback_data' => "/searchIp $search",
-                ],
-                [
-                    'text'          => $this->i18n('suspicious log'),
-                    'callback_data' => "/searchSuspiciousIp $search",
-                ],
-            ];
-            $data[] = [
-                [
-                    'text'          => $this->i18n('clean logs') . " $search",
-                    'callback_data' => "/cleanLogs $search",
-                ],
-            ];
-            if (!empty($fun)) {
-                $data[] = [
-                    [
-                        'text'          => $this->i18n('back'),
-                        'callback_data' => $this->ipBackData($fun, $page, $white),
-                    ],
-                ];
-                $this->update($this->input['from'], $this->input['message_id'], $text, button: $data);
-            } else {
-                if (empty($this->input['callback_id'])) {
-                    $this->delete($this->input['from'], $this->input['message_id']);
-                }
-                $this->send($this->input['from'], $text, button: $data);
+        if (!$this->validIpOrCidr($search)) {
+            return $this->answer($this->input['callback_id'], 'wrong address');
+        }
+
+        $text = "<code>$search</code>";
+        $single = !str_contains($search, '/');
+        if ($single) {
+            // Nothing goes to ipinfo.io unless this button is pressed.
+            $data[] = [['text' => 'ipinfo.io', 'callback_data' => "/ipInfo $search"]];
+        }
+        $list = in_array($fun, ['d', 'denyList'], true);
+        $key = $this->shortId($search) . " $page $white";
+        $suffix = $fun ? " a $page 0" : '';
+        $data[] = [
+            [
+                'text'          => $this->i18n('block'),
+                'callback_data' => $list ? "/ipEntry deny $key" : "/denyIp $search$suffix",
+            ],
+            [
+                'text'          => $this->i18n('ignore'),
+                'callback_data' => $list ? "/ipEntry white $key" : "/whiteIp $search$suffix",
+            ],
+        ];
+        if ($single) {
+            $logs = [['text' => $this->i18n('all logs'), 'callback_data' => "/searchIp $search"]];
+            if (filter_var($search, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
+                $logs[] = ['text' => $this->i18n('suspicious log'), 'callback_data' => "/searchSuspiciousIp $search"];
             }
+            $data[] = $logs;
+            $data[] = [[
+                'text'          => $this->i18n('clean logs') . " $search",
+                'callback_data' => "/cleanLogs $search" . ($fun ? ' 1' : ''),
+            ]];
+        }
+        if ($fun) {
+            $data[] = [[
+                'text'          => $this->i18n('back'),
+                'callback_data' => $this->ipBackData($fun, $page, $white),
+            ]];
+            $this->update($this->input['from'], $this->input['message_id'], $text, button: $data);
+        } else {
+            if (empty($this->input['callback_id'])) {
+                $this->delete($this->input['from'], $this->input['message_id']);
+            }
+            $this->send($this->input['from'], $text, button: $data);
         }
     }
 
@@ -458,28 +474,27 @@ trait BotLogs
 
     public function importIps($type)
     {
+        $url = match ($type) {
+            'telegram' => 'https://core.telegram.org/resources/cidr.txt',
+            'gcore' => 'https://api.gcore.com/cdn/public-ip-list',
+            'cloudflare' => 'https://api.cloudflare.com/client/v4/ips',
+            default => '',
+        };
+        $context = stream_context_create(['http' => ['timeout' => 5]]);
+        $body = $url === '' ? '' : (string) @file_get_contents($url, context: $context);
+        $ranges = match ($type) {
+            'telegram' => explode("\n", $body),
+            'gcore' => json_decode($body, true)['addresses'] ?? [],
+            'cloudflare' => json_decode($body, true)['result']['ipv4_cidrs'] ?? [],
+            default => [],
+        };
         $domains = [];
-        switch ($type) {
-            case 'telegram':
-                $r = file_get_contents('https://core.telegram.org/resources/cidr.txt');
-                if (!empty($r)) {
-                    $domains = explode("\n", $r);
-                }
-                break;
-            case 'gcore':
-                $r = json_decode(file_get_contents('https://api.gcore.com/cdn/public-ip-list'), true);
-                if (!empty($r['addresses'])) {
-                    $domains = $r['addresses'];
-                }
-                break;
-            case 'cloudflare':
-                $r = json_decode(file_get_contents('https://api.cloudflare.com/client/v4/ips'), true);
-                if (!empty($r['result']['ipv4_cidrs'])) {
-                    $domains = $r['result']['ipv4_cidrs'];
-                }
-                break;
+        foreach (is_array($ranges) ? $ranges : [] as $range) {
+            if (is_string($range) && preg_match('~^[0-9.]+/\d{1,2}$~D', trim($range)) && $this->validIpOrCidr(trim($range))) {
+                $domains[] = trim($range);
+            }
         }
-        if (!empty($domains = array_filter($domains ?: [], fn($e) => preg_match('~^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}/\d{1,2}~', $e)))) {
+        if ($domains) {
             $this->addInclude(implode(',', $domains), 'white');
         } else {
             $this->answer($this->input['callback_id'], "$type: download failed", true);
@@ -489,8 +504,9 @@ trait BotLogs
     public function denyList($page = 0, $white = 0)
     {
         $text    = $this->i18n('Menu') . ' -> IP -> ' . $this->i18n($white ? 'ignorelist' : 'blocklist');
-        $domains = $this->getPacConf()[$white ? 'white' : 'deny'] ?: [];
-        $all     = (int) ceil(count($domains) / $this->limit);
+        $domains = $this->getPacConf()[$white ? 'white' : 'deny'] ?? [];
+        $limit   = $this->listPageSize();
+        $all     = (int) ceil(count($domains) / $limit);
         $page    = min($page, $all - 1);
         $page    = $page < 0 ? $all - 1 : $page;
 
@@ -521,15 +537,16 @@ trait BotLogs
             ],
         ];
         if (!empty($domains)) {
-            foreach (array_slice($domains, $page * $this->limit, $this->limit) as $v) {
+            foreach (array_slice($domains, $page * $limit, $limit) as $v) {
+                $key = $this->shortId($v) . " $page $white";
                 $data[] = [
                     [
                         'text'          => $v,
-                        'callback_data' => "/searchLogs $v d $page $white",
+                        'callback_data' => "/ipEntry view $key",
                     ],
                     [
                         'text'          => $this->i18n('delete'),
-                        'callback_data' => "/allowIp $v $page" . ($white ? " 1" : ''),
+                        'callback_data' => "/ipEntry delete $key",
                     ],
                 ];
             }
@@ -676,9 +693,10 @@ trait BotLogs
     // move the tail or change offsets used by the IP monitor. Erase only
     // complete matching records in the original range. Normal rotation
     // reclaims the space and uses the same lock as manual clears.
-    protected function redactLog($file, string $ip, int $end): void
+    protected function redactLog($file, string $ip, int $end): int
     {
         $re = $this->ipRegex($ip);
+        $count = 0;
         while (($offset = ftell($file)) !== false && $offset < $end) {
             $line = fgets($file);
             if ($line === false || $offset + strlen($line) > $end || !str_ends_with($line, "\n")) {
@@ -691,27 +709,33 @@ trait BotLogs
                     fseek($file, $offset + $size) !== 0) {
                     throw new RuntimeException('Cannot redact log record');
                 }
+                $count++;
             }
         }
+        return $count;
     }
 
     public function cleanLogs($ip, $nodelete = false)
     {
-        if ($this->validIpOrCidr($ip) && strpos($ip, '/') === false) {
-            bot_lock(BOT_DATA . '/logrotate.status', function () use ($ip) {
-                foreach ($this->logs as $v) {
-                    $path = "/logs/$v";
-                    if (!is_file($path) || is_link($path) || !($file = fopen($path, 'r+'))) {
-                        continue;
-                    }
-                    try {
-                        $this->redactLog($file, $ip, fstat($file)['size']);
-                    } finally {
-                        fclose($file);
-                    }
-                }
-            });
+        if (!filter_var($ip, FILTER_VALIDATE_IP)) {
+            return $this->answer($this->input['callback_id'], 'wrong address');
         }
+        $count = bot_lock(BOT_DATA . '/logrotate.status', function () use ($ip) {
+            $count = 0;
+            foreach ($this->logs as $v) {
+                $path = "/logs/$v";
+                if (!is_file($path) || is_link($path) || !($file = fopen($path, 'r+'))) {
+                    continue;
+                }
+                try {
+                    $count += $this->redactLog($file, $ip, fstat($file)['size']);
+                } finally {
+                    fclose($file);
+                }
+            }
+            return $count;
+        });
+        $this->answer($this->input['callback_id'], $this->i18n('log lines cleared') . " · $count");
         if (empty($nodelete)) {
             $this->delete($this->input['from'], $this->input['message_id']);
         }
@@ -805,8 +829,7 @@ trait BotLogs
     }
 
     /**
-     * The logs, rotated by the cron loop (rotateLogs): a week, at most 50
-     * MB per file. The menu lists the current files; the size includes the
+     * The menu lists the current files. The size includes the
      * rotated copies. Cleaning a log removes its copies too.
      */
     public function logs()
@@ -845,7 +868,7 @@ trait BotLogs
         $this->update(
             $this->input['chat'],
             $this->input['message_id'],
-            $this->i18n('logs') . ': 7 ' . $this->i18n('days') . ', ≤ 50 MB',
+            $this->i18n('logs') . ' · ' . $this->i18n('log rotation'),
             $data ?: false,
         );
     }
@@ -886,6 +909,9 @@ trait BotLogs
     {
         if (($f = $this->logFile($name)) === null) {
             return $this->logs();
+        }
+        if (filesize($f) === 0) {
+            return $this->answer($this->input['callback_id'], $this->i18n('empty log'));
         }
         $limit = 45 * 1048576;
         if (filesize($f) <= $limit) {

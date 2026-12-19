@@ -32,13 +32,10 @@ trait BotDomain
             $this->send($this->input['chat'], 'send an .html file');
             return $this->menu('config');
         }
-        $r = $this->request('getFile', ['file_id' => $this->input['file_id']]);
-        if (($r['result']['file_size'] ?? 0) > 1048576) {
-            $this->send($this->input['chat'], 'the page is over 1 MB');
-            return $this->menu('config');
-        }
-        $f = file_get_contents($this->file . $r['result']['file_path']);
-        if (!empty($f)) {
+        $f = $this->downloadInput(1048576);
+        if ($f === '') {
+            $this->send($this->input['chat'], 'send a non-empty .html file');
+        } elseif ($f !== null) {
             bot_write(BOT_DATA . '/www/override.html', $f, 0644);
         }
         $this->menu('config');
@@ -164,12 +161,10 @@ trait BotDomain
                 $this->answer($this->input['callback_id'], 'certbot started: a message follows when it ends', true);
                 return $this->menu('config');
             case 'self':
-                $r = $this->request('getFile', ['file_id' => $this->input['file_id']]);
-                if (($r['result']['file_size'] ?? 0) > 1048576) {
-                    $this->send($this->input['chat'], 'the file is over 1 MB');
+                $bundle = $this->downloadInput(1048576);
+                if ($bundle === null) {
                     return $this->menu('config');
                 }
-                $bundle = (string) @file_get_contents($this->file . ($r['result']['file_path'] ?? ''));
                 [$key, $chain, $err] = $this->parseCertBundle($bundle, (string) ($conf['domain'] ?? ''));
                 if ($err !== '') {
                     $this->send($this->input['chat'], htmlspecialchars($err));

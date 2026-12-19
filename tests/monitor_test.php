@@ -20,7 +20,8 @@ class MonitorBot extends Bot
     public bool $ocOff = true;
     public array $commands = [];
     public function hostCommand($cmd, $draft) { $this->commands[] = [$cmd, $draft]; }
-    public function getClientsOc() { return ['test']; }
+    public array $ocUsers = ['test'];
+    public function getClientsOc() { return $this->ocUsers; }
     public function secret(string $name): string { return ''; }
     public bool $dot = false;
     public function gitState(): array { return ['behind' => 0, 'branch' => 'dev']; }
@@ -278,4 +279,117 @@ check('long update reports keep complete escaped file rows in each code block',
 $b->calls = [];
 $b->sendUpdateReport(1, "not updated: <conflict>");
 check('update errors remain visible', $b->calls[0][1]['text'] === '<pre>not updated: &lt;conflict&gt;</pre>');
+
+// Feed Telegram updates to the real router. Keep sessions, templates and
+// address lists in memory and leave the nginx includes alone.
+class ButtonBot extends MonitorBot
+{
+    public array $templates = [];
+    public function session() {}
+    public function getTemplates(string $type): array { return $this->templates; }
+    public function syncDeny()
+    {
+        foreach (['deny', 'white'] as $list) {
+            $this->settings[$list] = array_unique($this->settings[$list] ?? []);
+            sort($this->settings[$list]);
+        }
+    }
+}
+
+$bot = new ButtonBot('', $i);
+$bot->settings += ['domain' => 'vpn.example.org', 'oc_domain' => 'vpn', 'adminhash' => str_repeat('a', 32)];
+$bot->reply = ['ok' => true, 'result' => ['message_id' => 55]];
+$msg = ['message_id' => 42, 'chat' => ['type' => 'private', 'id' => 1], 'from' => ['id' => 1]];
+$_SESSION = [];
+$tap = function (string $command) use ($bot, $msg) {
+    $bot->calls = [];
+    $bot->input(['callback_query' => ['message' => $msg, 'id' => 'tap', 'from' => $msg['from'], 'data' => $command]]);
+    $keys = [];
+    $acks = 0;
+    foreach ($bot->calls as [$method, $data]) {
+        if ($method === 'answerCallbackQuery') {
+            $acks++;
+        }
+        if (in_array($method, ['sendMessage', 'editMessageText'], true) && trim($data['text']) === '') {
+            throw new RuntimeException("blank message after $command");
+        }
+        $rows = json_decode($data['reply_markup'] ?? '{}', true)['inline_keyboard'] ?? [];
+        if (count(array_merge(...$rows)) > 100) {
+            throw new RuntimeException("too many buttons after $command");
+        }
+        foreach (array_merge(...$rows) as $key) {
+            if (isset($key['callback_data'])) {
+                if (strlen($key['callback_data']) > 64 || trim($key['text']) === '') {
+                    throw new RuntimeException("bad button after $command");
+                }
+                $keys[$key['callback_data']] = $key['text'];
+            }
+        }
+    }
+    if ($acks !== 1) {
+        throw new RuntimeException("expected one acknowledgement after $command, got $acks");
+    }
+    return $keys;
+};
+set_error_handler(function ($level, $error) {
+    if (error_reporting() & $level) {
+        throw new RuntimeException($error);
+    }
+    return false;
+});
+$tap('/exitHttps');
+check('an alert is the only callback answer', count($bot->calls) === 1 && $bot->calls[0][1]['show_alert']);
+$tap('/menu pac');
+check('legacy PAC button only renders once', array_column($bot->calls, 0) === ['editMessageText', 'answerCallbackQuery']);
+$bot->limit = 1;
+$bot->settings['includelist'] = ['b.example' => true, 'z.example' => true];
+$tap('/include includelist');
+check('prompt works without a Telegram username', isset($_SESSION['reply'][55]) && !str_starts_with($bot->calls[0][1]['text'], '@'));
+$bot->calls = [];
+$bot->input(['message' => ['text' => 'A.example', 'reply_to_message' => ['message_id' => 55], 'message_id' => 56] + $msg]);
+check('reply edits original menu on first sorted page without answering a message ID',
+    array_column($bot->calls, 0) === ['deleteMessage', 'deleteMessage', 'editMessageText']
+    && $bot->calls[2][1]['message_id'] === 42 && str_contains($bot->calls[2][1]['reply_markup'], 'a.example'));
+$bot->reply = ['ok' => false];
+$tap('/include includelist');
+check('failed prompt leaves no reply handler', empty($_SESSION['reply']));
+$bot->reply = ['ok' => true, 'result' => ['message_id' => 55]];
+check('empty block and ignore lists still open', isset($tap('/denyList 0 0')['/include deny'], $tap('/denyList 0 1')['/include white']));
+$cidr = '1111:2222:3333:4444:5555:6666:100.100.100.100/128';
+$bot->settings['deny'] = ['10.0.0.0/8', $cidr];
+$card = array_search($cidr, $tap('/denyList 1 0'), true);
+$actions = $tap($card);
+$ignore = array_search($bot->i18n('ignore'), $actions, true);
+check('CIDR card has list actions and the right back page, no single-IP lookups',
+    isset($actions['/denyList 1 0']) && $ignore && !preg_grep('~^/(ipInfo|searchIp|searchSuspiciousIp|cleanLogs) ~', array_keys($actions)));
+$tap($ignore);
+check('moving subnet removes the block', $bot->settings['deny'] === ['10.0.0.0/8'] && $bot->settings['white'] === [$cidr]);
+$bot->settings['deny'][] = '192.0.2.19';
+$tap($ignore);
+check('stale button never targets the replacement', $bot->settings['deny'][1] === '192.0.2.19');
+$v6 = $tap('/searchLogs 2001:db8::1');
+check('IPv6 card has no unsupported analysis', isset($v6['/searchIp 2001:db8::1']) && !isset($v6['/searchSuspiciousIp 2001:db8::1']));
+$v4 = $tap('/searchLogs 192.0.2.19 a 2 0');
+check('IPv4 analysis retains its original page', isset($v4['/analysisIp 2'], $v4['/searchSuspiciousIp 192.0.2.19'], $v4['/cleanLogs 192.0.2.19 1']));
+$tap('/allowIp 192.0.2.19 1');
+check('previous delete button stays usable', isset($tap('/cleanDeny')['/denyList 0 0']) && $bot->settings['deny'] === []);
+$bot->limit = 100;
+foreach (range(1, 101) as $n) {
+    $bot->settings['includelist']["host$n.example"] = true;
+    $bot->settings['rulessetlist']["proxy:86400:https://example.org/" . str_repeat('a', 120) . "/$n.srs"] = true;
+    $bot->templates["name$n"] = [];
+    $bot->ocUsers[] = "oc$n";
+}
+check('large PAC and ruleset lists keep navigation', isset($tap('/pacMenu 0')['/pacMenu 1'], $tap('/xtlsrulesset')['/xtlsrulesset 1'])
+    && mb_strlen(strip_tags($bot->calls[0][1]['text'])) <= 4096);
+$tap('/defaultTemplate sing ' . base64_encode('name1'));
+check('origin restores default without a name argument', isset($tap('/defaultTemplate sing')['/templates sing 1'])
+    && !isset($bot->settings['defaultsingtemplate']));
+check('last template remains reachable', isset($tap('/templates sing 4')['/downloadTemplate sing ' . base64_encode('name101')]));
+$bot->ocOff = false;
+$oc = $tap('/ocPage 2');
+$toggled = $tap('/ocPower stop 2');
+check('OpenConnect switch keeps the user page', isset($oc['/ocPower stop 2'], $toggled['/ocPower start 2'])
+    && $oc['/ocPage 2'] === '3/3' && $toggled['/ocPage 2'] === '3/3');
+restore_error_handler();
 done();

@@ -155,6 +155,7 @@ class Bot
 
     public function input($data = false)
     {
+        $this->callbackAnswered = false;
         $this->admin     = false;
         $this->input_raw = $input = $data ?: json_decode(file_get_contents('php://input'), true);
         $this->input     = [
@@ -162,7 +163,7 @@ class Bot
             'message_id'        => $input['callback_query']['message']['message_id'] ?? $input['message']['message_id'] ?? $input['channel_post']['message_id'],
             'chat'              => $input['message']['chat']['id'] ?? $input['callback_query']['message']['chat']['id'] ?? $input['channel_post']['chat']['id'] ?? $input['my_chat_member']['chat']['id'],
             'from'              => $input['message']['from']['id'] ?? $input['inline_query']['from']['id'] ?? $input['callback_query']['from']['id'] ?? $input['channel_post']['chat']['id'] ?? $input['my_chat_member']['from']['id'],
-            'username'          => $input['message']['from']['username'] ?? $input['inline_query']['from']['username'] ?? $input['callback_query']['from']['username'],
+            'username'          => $input['message']['from']['username'] ?? $input['inline_query']['from']['username'] ?? $input['callback_query']['from']['username'] ?? '',
             'query'             => $input['inline_query']['query'] ?? '',
             'inlid'             => $input['inline_query']['id'] ?? '',
             'group'             => !empty($input['message']['chat']['type']) && 'group' == $input['message']['chat']['type'],
@@ -230,7 +231,7 @@ class Bot
 
     public function callbackCheck()
     {
-        if (empty($this->callback) && !empty($this->input['callback_id'])) {
+        if (!$this->callbackAnswered && !empty($this->input['callback_id'])) {
             $this->answer($this->input['callback_id'], $this->debugOn() ? $this->input['callback'] : false);
         }
     }
@@ -290,7 +291,10 @@ class Bot
                 $this->searchLogs($m[1]);
                 break;
             case preg_match('~^/searchLogs (.+?)(?:\s(.+?))?(?:\s(.+?))?(?:\s(.+?))?$~', $this->input['callback'], $m):
-                $this->searchLogs($m[1], $m[2], $m[3], $m[4]);
+                $this->searchLogs($m[1], $m[2] ?? false, $m[3] ?? 0, $m[4] ?? 0);
+                break;
+            case preg_match('~^/ipEntry (view|delete|deny|white) ([0-9a-f]{10}) (\d+) ([01])$~D', $this->input['callback'], $m):
+                $this->ipEntry($m[1], $m[2], (int) $m[3], (int) $m[4]);
                 break;
             case preg_match('~^/switchSilence$~', $this->input['callback'], $m):
                 $this->switchSilence();
@@ -311,16 +315,16 @@ class Bot
                 $this->ipMenu();
                 break;
             case preg_match('~^/cleanDeny(?:\s(\d))?$~', $this->input['callback'], $m):
-                $this->cleanDeny($m[1]);
+                $this->cleanDeny($m[1] ?? 0);
                 break;
             case preg_match('~^/denyList (.+?)(?:\s(\d))?$~', $this->input['callback'], $m):
                 $this->denyList($m[1], ($m[2] ?? null) ?: 0);
                 break;
             case preg_match('~^/cleanLogs (.+?)(?:\s(1))?$~', $this->input['callback'], $m):
-                $this->cleanLogs($m[1], $m[2]);
+                $this->cleanLogs($m[1], $m[2] ?? false);
                 break;
             case preg_match('~^/allowIp (.+?) (\d+)(?:\s(\d+))?$~', $this->input['callback'], $m):
-                $this->allowIp($m[1], $m[2], $m[3]);
+                $this->allowIp($m[1], $m[2], $m[3] ?? 0);
                 break;
             case preg_match('~^/ipInfo ([0-9A-Fa-f:.]{3,45})$~', $this->input['callback'], $m):
                 $this->ipInfo($m[1]);
@@ -332,10 +336,10 @@ class Bot
                 $this->searchSuspiciousIp($m[1]);
                 break;
             case preg_match('~^/denyIp (.+?)(?:\s(.+?)\s(\d+?)\s(\d))?$~', $this->input['callback'], $m):
-                $this->denyIp($m[1], $m[2], $m[3], $m[4]);
+                $this->denyIp($m[1], $m[2] ?? false, $m[3] ?? 0, $m[4] ?? 0);
                 break;
             case preg_match('~^/whiteIp (.+?)(?:\s(.+?)\s(\d+?)\s(\d))?$~', $this->input['callback'], $m):
-                $this->whiteIp($m[1], $m[2], $m[3], $m[4]);
+                $this->whiteIp($m[1], $m[2] ?? false, $m[3] ?? 0, $m[4] ?? 0);
                 break;
             case preg_match('~^/adgClients (\d+)$~D', $this->input['callback'], $m):
                 $this->menu('adguard', (int) $m[1]);
@@ -431,8 +435,11 @@ class Bot
             case preg_match('~^/changeCamouflage$~', $this->input['callback'], $m):
                 $this->changeCamouflage();
                 break;
-            case preg_match('~^/ocPower (start|stop)( yes)?$~', $this->input['callback'], $m):
-                $this->ocPower($m[1]);
+            case preg_match('~^/ocPage (\d+)$~D', $this->input['callback'], $m):
+                $this->menu('oc', (int) $m[1]);
+                break;
+            case preg_match('~^/ocPower (start|stop)(?: yes| (\d+))?$~', $this->input['callback'], $m):
+                $this->ocPower($m[1], (int) ($m[2] ?? 0));
                 break;
             case preg_match('~^/changeOcDomain$~', $this->input['callback'], $m):
                 $this->changeOcDomain();
@@ -515,8 +522,8 @@ class Bot
             case preg_match('~^/chT ([sc]) ([\w-]{1,40}) (d|o|[0-9a-f]{10})$~', $this->input['callback'], $m):
                 $this->withXr($m[2], fn($i) => $this->choiceTemplate(($m[1] ?? null) == 's' ? 'sing' : 'clash', $i, $m[3]));
                 break;
-            case preg_match('~^/templateUser (sing|clash) ([\w-]{1,40})$~', $this->input['callback'], $m):
-                $this->withXr($m[2], fn($i) => $this->templateUser($m[1], $i));
+            case preg_match('~^/templateUser (sing|clash) ([\w-]{1,40})(?: (\d+))?$~', $this->input['callback'], $m):
+                $this->withXr($m[2], fn($i) => $this->templateUser($m[1], $i, (int) ($m[3] ?? 0)));
                 break;
             case preg_match('~^/switchXr ([\w-]{1,40})$~', $this->input['callback'], $m):
                 $this->withXr($m[1], fn($i) => $this->switchXr($i));
@@ -604,13 +611,13 @@ class Bot
                 $this->downloadOrigin($m[1]);
                 break;
             case preg_match('~^/downloadTemplate (sing|clash)(?: (.+))?$~', $this->input['callback'], $m):
-                $this->downloadTemplate($m[1], $m[2]);
+                $this->downloadTemplate($m[1], $m[2] ?? '');
                 break;
             case preg_match('~^/defaultTemplate (sing|clash)(?: (.+))?$~', $this->input['callback'], $m):
-                $this->defaultTemplate($m[1], $m[2]);
+                $this->defaultTemplate($m[1], $m[2] ?? '');
                 break;
-            case preg_match('~^/templates (sing|clash)$~', $this->input['callback'], $m):
-                $this->templates($m[1]);
+            case preg_match('~^/templates (sing|clash)(?: (\d+))?$~', $this->input['callback'], $m):
+                $this->templates($m[1], (int) ($m[2] ?? 0));
                 break;
             case preg_match('~^/templateAdd (sing|clash)$~', $this->input['callback'], $m):
                 $this->templateAdd($m[1]);

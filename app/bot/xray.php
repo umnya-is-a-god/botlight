@@ -533,17 +533,19 @@ trait BotXray
         $domain = $this->getDomain(($pac['transport'] ?? null) != 'Reality');
         $scheme = empty($this->nginxGetTypeCert()) ? 'http' : 'https';
         $hash   = $this->getHashBot();
-        $si     = $this->subLink($scheme, $domain, 'si', $c['inbounds'][0]['settings']['clients'][$i]['id']);
+        $client = $c['inbounds'][0]['settings']['clients'][$i];
+        $uid    = $this->xrUid($client);
+        $si     = $this->subLink($scheme, $domain, 'si', $uid);
 
         switch ($s) {
             case 2:
-                return "sing-box://import-remote-profile/?url={$si}#" . rawurlencode((string) $c['inbounds'][0]['settings']['clients'][$i]['email']);
+                return "sing-box://import-remote-profile/?url={$si}#" . rawurlencode((string) $client['email']);
 
             default:
                 $rs = $c['inbounds'][0]['streamSettings']['realitySettings'] ?? [];
                 switch ($pac['transport'] ?? '') {
                     case 'Reality':
-                        $link = "vless://{$c['inbounds'][0]['settings']['clients'][$i]['id']}@$domain:443"
+                        $link = "vless://$uid@$domain:443"
                                     . "?security=reality"
                                     . '&sni=' . ($rs['serverNames'][0] ?? '')
                                     . '&fp=chrome&pbk=' . ($pac['xray'] ?? '')
@@ -551,10 +553,10 @@ trait BotXray
                                     . "&type=tcp"
                                     . "&flow=xtls-rprx-vision"
                                     . "&support-x25519mlkem768=true"
-                                    . '#' . rawurlencode((string) $c['inbounds'][0]['settings']['clients'][$i]['email']);
+                                    . '#' . rawurlencode((string) $client['email']);
                         break;
                     case 'xhttp':
-                        $link = "vless://{$c['inbounds'][0]['settings']['clients'][$i]['id']}@$domain:443"
+                        $link = "vless://$uid@$domain:443"
                                     . "?security=tls"
                                     . "&type=xhttp"
                                     . "&headerType="
@@ -566,18 +568,18 @@ trait BotXray
                                     . "&sni=$domain"
                                     . "&fp=chrome"
                                     . "&alpn=h2"
-                                    . '#' . rawurlencode((string) $c['inbounds'][0]['settings']['clients'][$i]['email']);
+                                    . '#' . rawurlencode((string) $client['email']);
                         break;
 
                     default:
-                        $link =  "vless://{$c['inbounds'][0]['settings']['clients'][$i]['id']}@$domain:443"
+                        $link =  "vless://$uid@$domain:443"
                                     . "?flow="
                                     . "&path=%2Fws$hash"
                                     . "&security=tls"
                                     . "&sni=$domain"
                                     . "&fp=chrome"
                                     . "&type=ws"
-                                    . '#' . rawurlencode((string) $c['inbounds'][0]['settings']['clients'][$i]['email']);
+                                    . '#' . rawurlencode((string) $client['email']);
                         break;
                 }
                 return $link;
@@ -956,10 +958,12 @@ trait BotXray
         $type    = !empty($this->getPacConf()['xtlslist']);
         $clients = array_filter($c['inbounds'][0]['settings']['clients'], fn($e) => !$type ? empty($e['off']) : !empty($e['off']));
 
-        $all     = (int) ceil(count($clients) / $this->limit);
+        // Leave room for the transport, routing and account controls.
+        $limit   = min($this->limit, 80);
+        $all     = (int) ceil(count($clients) / $limit);
         $page    = min($page, $all - 1);
         $page    = $page == -2 ? $all - 1 : $page;
-        $clients = $page != -1 ? array_slice($clients, $page * $this->limit, $this->limit, true) : $clients;
+        $clients = $page != -1 ? array_slice($clients, $page * $limit, $limit, true) : $clients;
         foreach ($clients as $k => $v) {
             [$download, $upload] = array_map([$this, 'getBytes'], $this->userTraffic($st, $v));
             $data[]   = [
@@ -1173,23 +1177,29 @@ trait BotXray
         // sing-box has no XHTTP transport: no sing-box links while XHTTP is on
         $sing = ($pac['transport'] ?? '') != 'xhttp';
 
-        $si = $this->subLink($scheme, $domain, 'si', $c['id']);
-        $cl = $this->subLink($scheme, $domain, 'cl', $c['id']);
+        // While disabled, id is a temporary placeholder. Only the original
+        // UUID (or its replacement after renewal) works when re-enabled.
+        $uid = $this->xrUid($c);
+        $si = $this->subLink($scheme, $domain, 'si', $uid);
+        $cl = $this->subLink($scheme, $domain, 'cl', $uid);
 
         $text[] = "\nVless:\n<pre><code>{$this->linkXray($i)}</code></pre>";
         if ($sing) {
             $text[] = "\nSing-box:\n<pre><code>$si</code></pre>";
         }
         $text[] = "\nMihomo:\n<pre><code>$cl</code></pre>";
-        $text[] = "\nHapp:\n<pre><code>$scheme://{$domain}/pac$hash?t=hp&s={$c['id']}</code></pre>";
+        $text[] = "\nHapp:\n<pre><code>$scheme://{$domain}/pac$hash?t=hp&s=$uid</code></pre>";
         $text[] = '';
-        if ($sing) {
-            $text[] = "<a href='$scheme://{$domain}/pac$hash?t=si&r=si&s={$c['id']}#$name'>import://sing-box</a>";
+        if (!empty($c['off'])) {
+            $text[] = $this->i18n('profile disabled');
+        } else {
+            if ($sing) {
+                $text[] = "<a href='$scheme://{$domain}/pac$hash?t=si&r=si&s=$uid#$name'>import://sing-box</a>";
+            }
+            $text[] = "<a href='$scheme://{$domain}/pac$hash?t=cl&r=c&s=$uid#$name'>import://mihomo</a>";
+            $text[] = "<a href='$scheme://{$domain}/pac$hash?t=hp&r=hp&s=$uid#$name'>import://happ</a>";
         }
-        $text[] = "<a href='$scheme://{$domain}/pac$hash?t=cl&r=c&s={$c['id']}#$name'>import://mihomo</a>";
-        $text[] = "<a href='$scheme://{$domain}/pac$hash?t=hp&r=hp&s={$c['id']}#$name'>import://happ</a>";
 
-        $uid      = $this->xrUid($c);
         $st       = $this->getXrayStats();
         [$download, $upload] = array_map([$this, 'getBytes'], $this->userTraffic($st, $c));
         $data[] = [
@@ -1206,16 +1216,18 @@ trait BotXray
                 'callback_data' => "/resetXrUser $uid",
             ],
         ];
-        $data[] = array_values(array_filter([
-            $sing ? [
-                'text'    => $this->i18n('singbox'),
-                'web_app' => ['url' => "https://{$domain}/pac$hash?t=si&s={$c['id']}"]
-            ] : null,
-            [
-                'text'    => $this->i18n('mihomo'),
-                'web_app' => ['url' => "https://{$domain}/pac$hash?t=cl&s={$c['id']}"]
-            ],
-        ]));
+        if (empty($c['off'])) {
+            $data[] = array_values(array_filter([
+                $sing ? [
+                    'text'    => $this->i18n('singbox'),
+                    'web_app' => ['url' => "https://{$domain}/pac$hash?t=si&s=$uid"]
+                ] : null,
+                [
+                    'text'    => $this->i18n('mihomo'),
+                    'web_app' => ['url' => "https://{$domain}/pac$hash?t=cl&s=$uid"]
+                ],
+            ]));
+        }
         $singtemplate  = !empty($c['singtemplate']) ? base64_decode($c['singtemplate']) : $this->i18n('default') . '(' . (!empty($pac['defaultsingtemplate']) && !empty($pac['singtemplates'][base64_decode($pac['defaultsingtemplate'])]) ? base64_decode($pac['defaultsingtemplate']) : $this->i18n('origin')) . ')';
         $clashtemplate = !empty($c['clashtemplate']) ? base64_decode($c['clashtemplate']) : $this->i18n('default') . '(' . (!empty($pac['defaultclashtemplate']) && !empty($pac['clashtemplates'][base64_decode($pac['defaultclashtemplate'])]) ? base64_decode($pac['defaultclashtemplate']) : $this->i18n('origin')) . ')';
         $data[]        = array_values(array_filter([
@@ -1362,7 +1374,7 @@ trait BotXray
 
         $p['reality']['domain']      = $x['inbounds'][0]['streamSettings']['realitySettings']['serverNames'][0] ?? $p['reality']['domain'];
         $p['reality']['destination'] = $x['inbounds'][0]['streamSettings']['realitySettings']['dest'] ?? $p['reality']['destination'];
-        $p['reality']['shortId']     = $x['inbounds'][0]['streamSettings']['realitySettings']['shortIds'][0] ?? $p['reality']['shortId'];
+        $p['reality']['shortId']     = $x['inbounds'][0]['streamSettings']['realitySettings']['shortIds'][0] ?? $p['reality']['shortId'] ?? '';
 
         if (empty($p['xray']) || $this->secret('reality_privateKey') === '') {
             $shortId = trim($this->ssh('openssl rand -hex 8', 'xr'));
