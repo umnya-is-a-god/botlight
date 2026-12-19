@@ -109,12 +109,20 @@ check 'OC started' called 'make oc-start'
 check 'disabled state cleared' test ! -d "$tmp/update/oc.disabled"
 check 'OC switch leaves other services running' not_called 'docker compose down'
 
+rm "$tmp/reject-edit"
+: > "$tmp/telegram"
+printf '1:test' > "$tmp/update/key"
+printf '{"chat_id":1,"message_id":44}' > "$tmp/update/curl"
 printf '2' > "$tmp/update/pipe"
 sleep 3
 check 'restart (2): containers stopped' called 'docker compose down'
 check 'restart (2): started again' called 'make start'
 check 'restart (2): no backup' not_called 'backup sent'
 check 'restart (2): the bot told it starts for a host command' test -e "$tmp/update/restarting"
+check 'restart (2): progress becomes the final report' test "$(tail -2 "$tmp/telegram")" = \
+'editMessageText {"chat_id":1,"message_id":44,"text":"checking the containers"}
+editMessageText {"chat_id":1,"message_id":44,"text":"bot started"}'
+check 'restart (2): no duplicate result' test "$(grep -c '^sendMessage ' "$tmp/telegram")" = 0
 
 # new images (3) when the registry has nothing new: nothing is stopped
 : > "$tmp/calls"
@@ -142,6 +150,10 @@ check 'update (1), nothing new: no backup' not_called 'backup sent'
 # shellcheck disable=SC2016
 printf '#!/bin/sh\necho "git $*" >> "%s/calls"\ncase "$*" in\n    "rev-parse -q --verify HEAD") echo aaaa ;;\n    rev-parse*) echo bbbb ;;\nesac\n' "$tmp" > "$tmp/bin/git"
 : > "$tmp/calls"
+touch "$tmp/reject-edit"
+: > "$tmp/telegram"
+printf '1:test' > "$tmp/update/key"
+printf '{"chat_id":1,"message_id":45}' > "$tmp/update/curl"
 printf '1' > "$tmp/update/pipe"
 sleep 6
 check 'update (1), new commits: backup sent' called 'backup sent'
@@ -149,6 +161,9 @@ check 'update (1), new commits: containers stopped' called 'docker compose down'
 check 'update (1), new commits: backup before the stop' \
     test "$(grep -n -m1 'backup sent' "$tmp/calls" | cut -d: -f1)" -lt "$(grep -n -m1 'docker compose down' "$tmp/calls" | cut -d: -f1)"
 check 'update (1), new commits: started again' called 'make start'
+check 'update (1): rejected edit preserves update and backup details' test "$(tail -2 "$tmp/telegram")" = \
+'editMessageText {"chat_id":1,"message_id":45,"text":"bot started\n\nupdated\nbackup: sent"}
+sendMessage {"chat_id":1,"text":"bot started\n\nupdated\nbackup: sent"}'
 
 [ "$failed" -eq 0 ] && echo "all passed" || echo "$failed failed"
 exit "$failed"

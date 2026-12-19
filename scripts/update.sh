@@ -89,7 +89,7 @@ start_report() {
         : > "$pwd/update/images"
         bash "$pwd/scripts/images.sh" prune
     fi
-    tg sendMessage "{\"chat_id\":$_chat_id,\"text\":$(json_str "$(printf '%b' "$status$report$backup_note")")}"
+    tg_result "$(printf '%b' "$status$report$backup_note")"
 }
 
 # The bot token goes to curl in a config file (mode 600), not on the
@@ -161,6 +161,11 @@ json_str() {
 tg_draft() {
     [[ "$_msg_id" =~ ^[1-9][0-9]*$ ]] || return 1
     tg editMessageText "{\"chat_id\":$_chat_id,\"message_id\":$_msg_id,\"text\":$(json_str "$1")}"
+}
+
+# Finish in the progress message. If it is unavailable, still deliver the result.
+tg_result() {
+    tg_draft "$1" || tg sendMessage "{\"chat_id\":$_chat_id,\"text\":$(json_str "$1")}"
 }
 
 # git verify-tag with the key in ./data/update-signing-key: a GPG public
@@ -345,8 +350,7 @@ do
             else
                 report="$service: port change failed, check service and bindings"
             fi
-            # Replace "Applying port settings…" with the outcome before restoring the menu.
-            tg_draft "$report" || tg sendMessage "{\"chat_id\":$_chat_id,\"text\":$(json_str "$report")}"
+            tg_result "$report"
             back_to_menu
             continue
         fi

@@ -4,7 +4,8 @@ set -eu
 cd "$(dirname "$0")/.."
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-sed -n '/^healthy() {/,/^}/p; /^start_checked() {/,/^}/p; /^start_report() {/,/^}/p' scripts/update.sh > "$tmp/functions"
+sed -n '/^healthy() {/,/^}/p; /^start_checked() {/,/^}/p; /^start_report() {/,/^}/p
+        /^tg_draft() {/,/^}/p; /^tg_result() {/,/^}/p; /^json_str() {/,/^}/p' scripts/update.sh > "$tmp/functions"
 mkdir "$tmp"/{scripts,update,bin,config} "$tmp/data" "$tmp/data/templates"
 cp scripts/migrate_data.sh "$tmp/scripts/"
 cd "$tmp"
@@ -13,12 +14,10 @@ cd "$tmp"
 
 # These globals are consumed by the functions extracted above.
 # shellcheck disable=SC2034
-pwd=$tmp _chat_id=1 backup_note="" images="new: xr"
+pwd=$tmp _chat_id=1 _msg_id=42 backup_note="" images="new: xr"
 # shellcheck disable=SC2016
 echo 'if [ "$1" = rollback ]; then touch rollback; test ! -f broken; fi' > scripts/images.sh
-tg_draft() { :; }
-tg() { echo "$2" > message; }
-json_str() { echo "$1"; }
+tg() { printf '%s %s\n' "$1" "$2" > message; }
 sleep() { :; }
 make() { [ "$attempt" != fail ] || [ -f rollback ]; }
 docker() {
@@ -48,9 +47,18 @@ mkdir update/oc.disabled
 healthy
 echo 'ok   compose errors, empty/missing services, disabled OC'
 # shellcheck disable=SC2034
-cmd=2 report='' attempt=fail
+cmd=2 report=''
 start_report
-grep -q 'START FAILED' message
+grep -Fxq 'editMessageText {"chat_id":1,"message_id":42,"text":"bot started"}' message
+# shellcheck disable=SC2034
+_msg_id=''
+start_report
+grep -Fxq 'sendMessage {"chat_id":1,"text":"bot started"}' message
+echo 'ok   startup replaces progress or sends a report when no message ID exists'
+# shellcheck disable=SC2034
+_msg_id=42 attempt=fail
+start_report
+grep -Fxq 'editMessageText {"chat_id":1,"message_id":42,"text":"START FAILED: make start failed"}' message
 if grep -q 'bot started' message; then exit 1; fi
 # shellcheck disable=SC2034
 cmd=1 attempt=ok snapshot=$'php running healthy\nxr running unhealthy'
@@ -63,7 +71,8 @@ grep -q 'START FAILED after image rollback' message
 rm rollback
 after=$ok
 start_report
-grep -q 'bot started with previous images' message
+grep -q '^editMessageText .*bot started with previous images' message
+grep -q 'new images failed' message
 rm rollback
 touch broken
 start_report
