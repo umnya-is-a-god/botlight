@@ -81,6 +81,8 @@ $i = [
         'en' => 'allowed clients',
         'ru' => 'разрешённые клиенты',
     ],
+    'adguard allowed list' => ['en' => 'Allowed networks and clients', 'ru' => 'Разрешённые сети и клиенты'],
+    'adguard unknown client' => ['en' => 'Unknown client', 'ru' => 'Неизвестный клиент'],
     'without ClientID' => ['en' => 'Without ClientID', 'ru' => 'Без ClientID'],
     'with ClientID' => ['en' => 'With ClientID', 'ru' => 'С ClientID'],
     'certificate for new name' => [

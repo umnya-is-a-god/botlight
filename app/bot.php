@@ -337,6 +337,9 @@ class Bot
             case preg_match('~^/whiteIp (.+?)(?:\s(.+?)\s(\d+?)\s(\d))?$~', $this->input['callback'], $m):
                 $this->whiteIp($m[1], $m[2], $m[3], $m[4]);
                 break;
+            case preg_match('~^/adgClients (\d+)$~D', $this->input['callback'], $m):
+                $this->menu('adguard', (int) $m[1]);
+                break;
             case preg_match('~^/adgAllowed$~', $this->input['callback'], $m):
                 $this->adgAllowed();
                 break;

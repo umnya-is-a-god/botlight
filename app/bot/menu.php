@@ -238,7 +238,7 @@ trait BotMenu
                 )
             ],
             'pac'          => $type == 'pac'     ? $this->pacMenu((int) $arg)              : false,
-            'adguard'      => $type == 'adguard' ? $this->adguardMenu()                    : false,
+            'adguard'      => $type == 'adguard' ? $this->adguardMenu((int) $arg)          : false,
             'config'       => $type == 'config'  ? $this->configMenu()                     : false,
             'lang'         => $type == 'lang'    ? $this->menuLang()                       : false,
             'oc'           => $type == 'oc'      ? $this->ocMenu()                         : false,

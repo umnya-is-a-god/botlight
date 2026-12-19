@@ -14,10 +14,18 @@ class ExitTestBot extends Bot
     public array $pacData = ['hashbot' => 'demo', 'transport' => 'Reality', 'domain' => 'vpn.example.org'];
     public array $buttons = [];
     public array $allowedClients = [];
+    public array $adClients = [];
     public bool $dotOpen = false;
     public array $adTls = ['enabled' => true];
     public function portSwitches(): array { return ['ad' => $this->dotOpen, 'dnstt' => false]; }
-    public function getAdguard(): array { return ['dns' => ['allowed_clients' => $this->allowedClients], 'tls' => $this->adTls]; }
+    public function getAdguard(): array
+    {
+        return [
+            'dns' => ['allowed_clients' => $this->allowedClients],
+            'clients' => ['persistent' => $this->adClients],
+            'tls' => $this->adTls,
+        ];
+    }
     public int $changes = 0;
     public bool $reject = false;
     public bool $legacyTemplate = false;
@@ -154,8 +162,10 @@ check('AdGuard ClientID and reset share a row', array_column($ad['data'][2], 'ca
 check('AdGuard no browser link or configured clients', !str_contains($ad['text'], 'https://') && !str_contains($ad['text'], 'tls://')
     && $controls[3]['text'] === 'ClientID' && str_ends_with($controls[5]['text'], ' · 0 ' . $b->i18n('off')));
 $b->pacData['letsencrypt'] = 'letsencrypt';
+$b->adClients = $b->adguardClientsConf([])['clients']['persistent'];
 $b->allowedClients = ['10.10.0.0/24', '10.0.2.0/24', $uid];
 $ad = $b->adguardMenu();
+check('only allowed client names are shown', str_contains($ad['text'], 'VLESS · alpha') && !str_contains($ad['text'], 'beta'));
 check('AdGuard DoH without ClientID and closed DoT', str_contains($ad['text'], 'https://vpn.example.org/dns-querydemo</code>')
     && str_contains($ad['text'], $b->i18n('adguard client required')) && !str_contains($ad['text'], 'tls://')
     && !str_contains($ad['text'], $b->pacData['adminhash']) && !str_contains($ad['text'], $uid));
@@ -164,11 +174,11 @@ $plain = $b->adguardMenu()['text'];
 check('Without a ClientID each address occurs once', substr_count($plain, 'https://') === 1
     && substr_count($plain, 'tls://vpn.example.org</code>') === 1 && !str_contains($plain, '<b>With ClientID</b>'));
 $b->pacData['adguardkey'] = 'demo';
-$b->allowedClients[] = 'demo';
+$b->allowedClients = $b->adguardClientsConf([])['dns']['allowed_clients'];
 $ad = $b->adguardMenu();
 $controls = array_merge(...$ad['data']);
 check('AdGuard Mini App secrets and active clients', $controls[2]['web_app']['url'] === $panel . 'secrets?s=adguard'
-    && $controls[3]['text'] === 'ClientID: demo' && str_ends_with($controls[5]['text'], ' · 4 ' . $b->i18n('on')));
+    && $controls[3]['text'] === 'ClientID: demo' && str_ends_with($controls[5]['text'], ' · 5 ' . $b->i18n('on')));
 foreach (['en' => ['Without ClientID', 'With ClientID'], 'ru' => ['Без ClientID', 'С ClientID']] as $lang => [$plainTitle, $idTitle]) {
     $b->language = $lang;
     $text = $b->adguardMenu()['text'];
@@ -176,8 +186,38 @@ foreach (['en' => ['Without ClientID', 'With ClientID'], 'ru' => ['Без Client
     check("AdGuard $lang separates copyable DNS addresses by ClientID", array_map(fn($m) => $m[2] ?? $m[1], $matches) === [
         $plainTitle, 'https://vpn.example.org/dns-querydemo', 'tls://vpn.example.org',
         $idTitle, 'https://vpn.example.org/dns-querydemo/demo', 'tls://demo.vpn.example.org',
+        $b->i18n('adguard allowed list'),
     ] && str_contains($text, $b->i18n('adguard client required')) && !str_contains($text, $uid));
+    check("AdGuard $lang lists all five entries above the controls", str_ends_with(strip_tags($text),
+        "Docker · 10.10.0.0/24\nOpenConnect · 10.0.2.0/24\nClientID · demo\nVLESS · alpha\nVLESS · beta"));
 }
+$list = clone $b;
+$list->limit = 2;
+$list->input['callback'] = '/adgClients 1';
+$list->action();
+check('allowed client navigation keeps the toggle and total', array_column($list->buttons[0], 'text') === ['<<', '2/3', '>>']
+    && array_column($list->buttons[0], 'callback_data') === ['/adgClients 0', '/adgClients 1', '/adgClients 2']
+    && $list->buttons[4][0]['callback_data'] === '/adgAllowed' && str_contains($list->buttons[4][0]['text'], ' · 5 '));
+check('allowed client pages clamp after changes', str_ends_with($list->adguardMenu(99)['text'], "VLESS · beta"));
+$list->allowedClients = ['2001:db8::/64', $remote];
+$text = $list->adguardMenu()['text'];
+check('address is visible, unknown client IDs are private', str_contains($text, '2001:db8::/64')
+    && str_contains($text, 'Неизвестный клиент') && !str_contains($text, $remote));
+$list->adTls = ['enabled' => false];
+$list->limit = 100;
+$list->allowedClients = $list->adClients = [];
+foreach (range(1, 100) as $n) {
+    $list->allowedClients[] = $id = $list->uuid();
+    $list->adClients[] = ['ids' => [$id], 'name' => '<&>' . str_repeat('а', 54) . $n];
+}
+$long = $list->adguardMenu();
+check('long names stay inside one escaped Telegram message without TLS', mb_strlen($long['text']) < 3096
+    && str_contains($long['text'], '&lt;&amp;&gt;') && $long['data'][0][0]['text'] === '<<'
+    && str_ends_with($list->adguardMenu(99)['text'], '100'));
+$list->allowedClients = [];
+$empty = $list->adguardMenu(1);
+check('unrestricted DNS hides the list and navigation', !str_contains($empty['text'], $list->i18n('adguard allowed list'))
+    && count($empty['data']) === 5 && $empty['data'][3][0]['callback_data'] === '/adgAllowed');
 $b->language = 'en';
 $b->dotOpen = false;
 $text = $b->adguardMenu()['text'];

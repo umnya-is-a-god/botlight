@@ -3,6 +3,7 @@
 // AdGuard Home: config, users, panel access, upstreams: methods of class Bot (app/bot.php)
 trait BotAdguard
 {
+    private const AD_NETWORKS = ['10.10.0.0/24' => 'Docker', '10.0.2.0/24' => 'OpenConnect'];
     private const AD_TEST = 'd=$(mktemp -d); /opt/adguardhome/AdGuardHome --check-config --no-permcheck --no-check-update -c %s -w "$d" > /dev/null; r=$?; rm -rf "$d"; [ $r -eq 0 ]';
 
     // AdGuard's config; an exception if it cannot be read or parsed
@@ -187,7 +188,7 @@ trait BotAdguard
         $pac = $this->getPacConf();
         if (!array_key_exists('adg_allowed', $pac) || !empty($pac['adg_allowed'])) {
             $ad['dns']['allowed_clients'] = array_values(array_unique(array_filter(array_merge(
-                ['10.10.0.0/24', '10.0.2.0/24'], // containers, OpenConnect clients
+                array_keys(self::AD_NETWORKS),
                 [$pac['adguardkey'] ?? ''],
                 $ids
             ))));
@@ -411,7 +412,33 @@ trait BotAdguard
         return hash_hmac('sha256', 'adguard-cookie|' . ($day ?? (int) floor(time() / 86400)), $this->key);
     }
 
-    public function adguardMenu()
+    // Persistent clients include disabled users. Only show IDs that are
+    // actually allowed, and use their names from the same AdGuard snapshot.
+    private function adguardAllowedRows(array $ad, string $clientId): array
+    {
+        $names = [];
+        foreach ($ad['clients']['persistent'] ?? [] as $client) {
+            foreach ($client['ids'] ?? [] as $id) {
+                $names[$id] = trim((string) ($client['name'] ?? ''));
+            }
+        }
+        $rows = [];
+        foreach ($ad['dns']['allowed_clients'] as $entry) {
+            $id = (string) $entry;
+            if ($this->validIpOrCidr($id)) {
+                $rows[] = (self::AD_NETWORKS[$id] ?? 'IP') . " · <code>$id</code>";
+            } elseif ($clientId !== '' && $id === $clientId) {
+                $rows[] = 'ClientID · ' . htmlspecialchars($clientId);
+            } elseif (($names[$id] ?? '') !== '' && $names[$id] !== $id) {
+                $rows[] = 'VLESS · ' . htmlspecialchars(mb_substr($names[$id], 0, 64));
+            } else {
+                $rows[] = $this->i18n('adguard unknown client');
+            }
+        }
+        return $rows;
+    }
+
+    public function adguardMenu(int $page = 0)
     {
         // The Mini App verifies Telegram initData and issues the cookie nginx requires.
         $domain = $this->getDomain();
@@ -449,9 +476,24 @@ trait BotAdguard
                 $text[] = "\n<i>" . $this->i18n('adguard client required') . '</i>';
             }
         }
+        $navigation = [];
+        if ($allowed) {
+            $text[] = "\n<b>" . $this->i18n('adguard allowed list') . '</b>';
+            $rows = $this->adguardAllowedRows($ad, $clientId);
+            // Keep the entire HTML menu below send()'s splitting threshold.
+            $space = 3000 - mb_strlen(implode("\n", $text));
+            $size = max(1, min((int) $this->limit, intdiv($space, max(array_map('mb_strlen', $rows)) + 1)));
+            $pages = (int) ceil($count / $size);
+            $page = max(0, min($page, $pages - 1));
+            $text[] = implode("\n", array_slice($rows, $page * $size, $size));
+            if ($pages > 1) {
+                $navigation[] = $this->pageButtons('/adgClients', $page, $pages);
+            }
+        }
         return [
             'text' => implode("\n", $text),
             'data' => [
+                ...$navigation,
                 [['text' => $this->i18n('web panel'), 'web_app' => ['url' => "https://$domain/webapp$admin/"]]],
                 [
                     ['text' => $this->i18n('change password'), 'callback_data' => '/adguardpsswd'],
