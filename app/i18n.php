@@ -307,6 +307,10 @@ $i = [
         'en' => 'manage updates',
         'ru' => 'обновления',
     ],
+    'sing-box new series' => [
+        'en' => "🆕 New sing-box series %s.x\nStable release %s is available. You have %s installed.\nSwitching to a new series requires a manual change to the PHP image build.",
+        'ru' => "🆕 Новая серия sing-box %s.x\nВышел стабильный релиз %s. Установлена версия %s.\nДля перехода нужно вручную изменить серию в настройках сборки образа PHP.",
+    ],
     'images available' => [
         'en' => 'New versions on GitHub',
         'ru' => 'Новые версии на GitHub',

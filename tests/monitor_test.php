@@ -260,6 +260,87 @@ foreach (['ru' => ['05:23 МСК', '24 часа', 'пакетов Alpine'], 'en'
     check("image schedule and update policy in $lang", array_filter($terms, fn($term) => !str_contains($text, $term)) === []
         && isset($buttons()['/rebuildYes']));
 }
+// No network calls. Feed the cron step GitHub releases and Telegram replies.
+class SeriesBot extends MonitorBot
+{
+    public array $releases = [];
+    public int $checks = 0;
+    public string $installed = '1.14.9';
+    protected function installedSingBoxVersion(): string { return $this->installed; }
+    protected function singBoxReleases(): array { $this->checks++; return $this->releases; }
+}
+$now = 1800000000;
+$stable = static fn(string $tag, int $age = 72 * 3600) => [
+    'tag_name' => $tag, 'draft' => false, 'prerelease' => false,
+    'published_at' => gmdate('Y-m-d\TH:i:s\Z', $now - $age),
+];
+$preview = new SeriesBot('', $i);
+$preview->reply = ['ok' => true];
+$preview->releases = [
+    $stable('v1.15.0-alpha.3'), $stable('v1.15.0-beta.4'), $stable('v1.15.0-rc.1'),
+    ['prerelease' => true] + $stable('v1.15.0'), ['draft' => true] + $stable('v1.16.0'),
+];
+$preview->checkSingBoxSeries($now);
+check('alpha, beta, RC, GitHub prereleases and drafts never alert', !$preview->calls && !$preview->state);
+$preview->releases = [$stable('v1.15.0', 0)];
+$preview->checkSingBoxSeries($now + 86400);
+$preview->checkSingBoxSeries($now + 72 * 3600 - 1);
+check('older previews do not shorten the stable wait', !$preview->calls);
+$preview->checkSingBoxSeries($now + 72 * 3600);
+check('stable release after previews gets its own 72-hour timer', count($preview->calls) === 1);
+
+$s = new SeriesBot('', $i);
+$s->language = 'ru';
+$s->mockAdmin = 42;
+$s->reply = ['ok' => true];
+$s->state = ['image_versions' => ['php' => '8.3.38']];
+$s->releases = [
+    $stable('v1.15.1', 300), $stable('v1.15.0'), $stable('v1.14.10'), $stable('v1.9.9'),
+    $stable('v1.16.0-beta.1'), ['prerelease' => true] + $stable('v2.0.0'),
+    ['draft' => true] + $stable('v3.0.0'), $stable('v4.0.0<a>'), ['tag_name' => 'v5.0.0'],
+    ['published_at' => 'last year'] + $stable('v6.0.0'),
+];
+$s->checkSingBoxSeries($now - 2);
+$s->checkSingBoxSeries($now - 1);
+check('no early or non-stable alerts and no per-tick API calls', !$s->calls && $s->checks === 1);
+$s->checkSingBoxSeries($now);
+$notice = $s->calls[0][1] ?? [];
+check('first stable patch triggers one main-admin alert at 72h despite a newer patch', count($s->calls) === 1
+    && $notice['chat_id'] === 42 && str_contains($notice['text'], 'Новая серия sing-box 1.15.x')
+    && str_contains($notice['text'], 'releases/tag/v1.15.0"') && str_contains($notice['text'], '1.14.9')
+    && $s->state['image_versions'] === ['php' => '8.3.38'] && !$s->commands);
+
+$after = new SeriesBot('', $i);
+$after->state = $s->state;
+$after->releases = [$stable('v1.15.2'), $stable('v1.15.0')];
+$after->checkSingBoxSeries($now);
+check('restart and further patches do not repeat the series', !$after->calls);
+$after->releases = [$stable('v2.0.0'), $stable('v1.16.0')];
+$after->reply = ['ok' => false];
+$after->checkSingBoxSeries($now + 86400);
+check('failed Telegram delivery leaves the next series pending', count($after->calls) === 1 && $after->state === $s->state);
+$after->reply = ['ok' => true];
+$after->checkSingBoxSeries($now + 86400 + 3600);
+check('next minor and major each notify once in order', count($after->calls) === 3
+    && str_contains($after->calls[1][1]['text'], 'New sing-box series 1.16.x')
+    && str_contains($after->calls[2][1]['text'], 'New sing-box series 2.0.x')
+    && $after->state['singbox_series_notified'] === '2.0' && !$after->commands);
+$after->checkSingBoxSeries($now + 2 * 86400 + 3600);
+check('no repeat after 24 hours', count($after->calls) === 3);
+$s = new SeriesBot('', $i);
+$s->installed = '2.1.0';
+$s->releases = [$stable('v1.16.0'), $stable('v2.1.1')];
+$s->checkSingBoxSeries($now);
+check('installed version sets the comparison floor', !$s->calls);
+$s = new SeriesBot('', $i);
+$s->mockAdmin = 0;
+$s->checkSingBoxSeries($now);
+check('no release request without an admin', !$s->checks);
+$s->mockAdmin = 42;
+$s->checkSingBoxSeries($now + 3600);
+$s->checkSingBoxSeries($now + 3601);
+check('empty upstream response backs off without advancing state', $s->checks === 1 && !$s->state && !$s->calls);
+
 $b->calls = [];
 $report = "v2.1.1 → v2.2\nUpdating 123abcd..abcdef0\nFast-forward\n"
     . str_repeat(" app/a&b<1>.php | 42 +++++++-----\n", 120) . " 120 files changed";

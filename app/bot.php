@@ -783,6 +783,7 @@ class Bot
                 'ocTraffic',
                 'statusCache',
                 'checkImages',
+                'checkSingBoxSeries',
                 'checkWarpStatus',
                 'updateMetricsWidget',
             ] as $step) {
