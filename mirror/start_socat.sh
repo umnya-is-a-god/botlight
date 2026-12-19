@@ -71,6 +71,7 @@ route=$(ip "-$FAMILY" route get "$TARGET") || die "no IPv$FAMILY route to $TARGE
 if [[ "$FAMILY" = 4 && "$route" = local\ * ]]; then
     die "the target belongs to this machine, use a separate mirror"
 fi
+# shellcheck disable=SC2016 # The child Bash expands its own $1, keeping the address out of the command string.
 timeout 5 bash -c 'exec 3<>"/dev/tcp/$1/443"' bash "$TARGET" 2>/dev/null \
     || die "the server does not answer at $TARGET port 443 (IPv$FAMILY)"
 
