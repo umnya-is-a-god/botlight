@@ -554,9 +554,30 @@ DNS-over-HTTPS с IP:
         'ru' => 'список через запятую, например <code>example.com, 1.2.3.4</code>',
     ],
     'prompt bridge'  => [
-        'en' => 'IP of the bridge (mirror) server, "-" removes it',
-        'ru' => 'IP сервера-моста (зеркала); "-" — убрать',
+        'en' => 'Enter the outgoing IP of the mirror as seen by this server. Send "-" to remove it.',
+        'ru' => 'Введите исходящий IP моста, который видит основной сервер. Для удаления отправьте «-».',
     ],
+    'mirror route' => [
+        'en' => 'Client → mirror (IPv4) → this server (IPv4 or IPv6)',
+        'ru' => 'Клиент → мост (IPv4) → этот сервер (IPv4 или IPv6)',
+    ],
+    'mirror setup' => [
+        'en' => 'Download the script and run it on the mirror. Download it again and rerun it after a port or OpenConnect change.',
+        'ru' => 'Скачайте скрипт и запустите на мосту. При смене портов или включении и отключении OpenConnect скачайте и запустите скрипт заново.',
+    ],
+    'mirror ipv6' => ['en' => 'use the main server’s IPv6 address', 'ru' => 'подставьте IPv6 основного сервера'],
+    'mirror remove' => ['en' => 'remove forwarding', 'ru' => 'убрать переадресацию'],
+    'mirror dns' => [
+        'en' => 'Point the domain and relevant subdomains to the mirror’s IPv4 address. Use DNS only in Cloudflare. Restore DNS before removing the mirror.',
+        'ru' => 'Направьте домен и нужные поддомены на IPv4 моста. В Cloudflare выберите DNS only. Перед удалением моста верните прежние DNS-записи.',
+    ],
+    'mirror effect' => [
+        'en' => 'Set the outgoing bridge IP below. This disables the VLESS IP limit and adds the bridge to the ignorelist. The indicator shows the saved setting.',
+        'ru' => 'Укажите исходящий IP моста. Бот отключит лимит IP в VLESS и добавит адрес в исключения. Индикатор показывает, задан ли IP.',
+    ],
+    'mirror invalid ip' => ['en' => 'Invalid IP address', 'ru' => 'Неверный IP-адрес'],
+    'mirror missing ip' => ['en' => 'Check the server IP in .env', 'ru' => 'Проверьте IP сервера в .env'],
+    'mirror unavailable' => ['en' => 'Could not send socat.sh', 'ru' => 'Не удалось отправить socat.sh'],
     'bridge IP'  => [
         'en' => 'bridge IP',
         'ru' => 'IP моста',

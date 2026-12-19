@@ -30,7 +30,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: shellcheck
-        run: shellcheck scripts/*.sh tests/*.sh
+        run: shellcheck scripts/*.sh mirror/*.sh tests/*.sh
 
   tests:
     runs-on: ubuntu-24.04
@@ -48,6 +48,7 @@ jobs:
           sudo mkdir /data && sudo chown "$(id -u)" /data
           php tests/bot_features_test.php
           php tests/monitor_test.php
+          php tests/mirror_test.php
           php tests/warp_status_test.php
           php tests/exits_test.php
           php tests/restore_test.php
@@ -67,6 +68,7 @@ jobs:
           bash tests/update_sh_test.sh
           bash tests/recovery_test.sh
           bash tests/ports_test.sh
+          bash tests/mirror_test.sh
           bash tests/update_apply_test.sh
       - name: release.sh
         run: bash tests/release_test.sh

@@ -498,6 +498,11 @@ trait BotXray
         $this->menu('config');
     }
 
+    protected function clearIpLimitLog(): void
+    {
+        bot_lock(BOT_DATA . '/logrotate.status', fn() => @file_put_contents('/logs/xray', ''));
+    }
+
     public function switchIpLimit($limit)
     {
         if (!empty($this->getPacConf()['bridge'])) {
@@ -516,7 +521,7 @@ trait BotXray
         // the access log goes on/off with the limit
         $this->withXrayLock(fn() => $this->restartXray($this->getXray()));
         if (empty($c['ip_limit'])) {
-            bot_lock(BOT_DATA . '/logrotate.status', fn() => @file_put_contents('/logs/xray', ''));
+            $this->clearIpLimitLog();
         }
         $this->xray();
     }

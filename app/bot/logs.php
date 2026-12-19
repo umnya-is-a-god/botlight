@@ -740,6 +740,10 @@ trait BotLogs
         $pac = $this->getPacConf();
         $pac['white'] = array_values(array_filter(($pac['white'] ?? null) ?: [], [$this, 'validIpOrCidr']));
         $pac['deny']  = array_values(array_filter(($pac['deny'] ?? null) ?: [], [$this, 'validIpOrCidr']));
+        // Keep the bridge after an ignorelist reset, without undoing an explicit ban.
+        if (filter_var($pac['bridge'] ?? '', FILTER_VALIDATE_IP) && !in_array($pac['bridge'], $pac['deny'], true)) {
+            $pac['white'][] = $pac['bridge'];
+        }
         $text = '';
         if (!empty($pac['white'])) {
             $pac['white'] = array_unique($pac['white']);
