@@ -1,8 +1,12 @@
 #!/bin/sh
 rm -f /ssh/key*
 ssh-keygen -m PEM -t rsa -f /ssh/key -N ''
-# the other containers only get the public key (./sshpub, read-only)
-cp /ssh/key.pub /sshpub/key.pub
+# The other containers mount only ./sshpub, read-only. OpenSSH StrictModes
+# rejects root's authorized key if this directory belongs to a checkout user
+# or is writable by the group, even when the key itself belongs to root.
+chown 0:0 /sshpub && chmod go-w /sshpub || exit 1
+rm -f /sshpub/key.pub || exit 1
+(umask 022 && cp /ssh/key.pub /sshpub/key.pub) || exit 1
 # a host key per container, made once: each container gets only its own
 # (./sshhost/<name>), the bot checks the public part (/ssh/host_<name>.pub)
 for n in up ng ad xr oc wp dnstt service; do

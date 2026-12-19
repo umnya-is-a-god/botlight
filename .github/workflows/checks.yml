@@ -116,6 +116,18 @@ jobs:
           # Upstream must become healthy before the service container starts.
           if ! docker compose up -d --quiet-pull --no-build --wait --wait-timeout 80 up; then
             docker compose logs --tail 30 php ng up
+            docker compose exec -T ng sh -c '
+              ls -ld /ssh /ssh/key.pub /etc/nginx/bot/nginx.conf*
+              if test -s /etc/nginx/bot/nginx.conf.pending; then
+                nginx -t -q -c /etc/nginx/bot/nginx.conf.pending
+              fi
+            ' || true
+            docker compose exec -T php php -r '
+              require "storage.php";
+              require "bot.php";
+              $r = (new Bot("test", []))->sshRun("true", "ng");
+              echo "SSH to ng: ", $r["rc"] ?? $r["err"], PHP_EOL;
+            ' || true
             sudo tail -n 25 logs/php_error logs/nginx_error || true
             exit 1
           fi
