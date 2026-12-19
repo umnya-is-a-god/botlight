@@ -42,15 +42,8 @@ trait BotExitMenu
                 'callback_data' => '/ex r' . $this->shortId($dest),
             ]];
         }
-        $nav = [];
-        if ($page) {
-            $nav[] = ['text' => '‹', 'callback_data' => '/exRules ' . ($page - 1)];
-        }
-        if ($page < $last) {
-            $nav[] = ['text' => '›', 'callback_data' => '/exRules ' . ($page + 1)];
-        }
-        if ($nav) {
-            $rows[] = $nav;
+        if ($last > 0) {
+            $rows[] = $this->pageButtons('/exRules', $page, $last + 1, wrap: false);
         }
         $rows[] = [['text' => $this->i18n('back'), 'callback_data' => '/routes']];
         $this->exitPage($this->i18n('exit destinations') . ' · Strict' . "\n" . $this->i18n('exit priority'), $rows);

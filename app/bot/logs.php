@@ -291,20 +291,7 @@ trait BotLogs
             $page = $page < 0 ? $all - 1 : $page;
             $data = array_slice($data ?: [], $page * $this->limit, $this->limit);
             if ($all > 1) {
-                $data[] = [
-                    [
-                        'text'          => '<<',
-                        'callback_data' => "/analysisIp " . ($page - 1 >= 0 ? $page - 1 : $all - 1),
-                    ],
-                    [
-                        'text'          => $page + 1,
-                        'callback_data' => "/analysisIp $page",
-                    ],
-                    [
-                        'text'          => '>>',
-                        'callback_data' => "/analysisIp " . ($page < $all - 1 ? $page + 1 : 0),
-                    ],
-                ];
+                $data[] = $this->pageButtons('/analysisIp', $page, $all);
             }
         }
         $data[] = [
@@ -547,20 +534,7 @@ trait BotLogs
                 ];
             }
             if ($all > 1) {
-                $data[] = [
-                    [
-                        'text'          => '<<',
-                        'callback_data' => "/denyList " . ($page - 1 >= 0 ? $page - 1 : $all - 1) . ($white ? " 1" : ' 0'),
-                    ],
-                    [
-                        'text'          => $page + 1,
-                        'callback_data' => "/denyList $page" . ($white ? " 1" : ' 0'),
-                    ],
-                    [
-                        'text'          => '>>',
-                        'callback_data' => "/denyList " . ($page < $all - 1 ? $page + 1 : 0) . ($white ? " 1" : ' 0'),
-                    ],
-                ];
+                $data[] = $this->pageButtons('/denyList', $page, $all, $white ? ' 1' : ' 0');
             }
             $data[] = [
                 [

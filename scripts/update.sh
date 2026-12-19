@@ -223,28 +223,31 @@ check_update() {
     echo "$ref"
 }
 
-# what an update brought since commit $1: the version if it changed, the
-# new commits (subjects, newest first) and, after a change of branch, the
-# ones the new branch does not have; the bot shows it after the restart
+# Compare the two installed commits, including when checkout changed
+# branches before the merge. Local files and the stash are not in the diff.
 changes_since() {
-    local before="$1" old new n gone
-    old=$(git show "$before:VERSION" 2> /dev/null | tr -d '\r\n')
-    new=$(tr -d '\r\n' < VERSION 2> /dev/null)
-    [ -n "$old" ] && [ "$old" != "$new" ] && echo "v$old → v$new"
-    n=$(git rev-list --no-merges --count "$before..HEAD" 2> /dev/null)
-    if [ "${n:-0}" -eq 0 ]; then
+    local before="$1" after old new stats
+    after=$(git rev-parse -q --verify HEAD)
+    if [ "$before" = "$after" ]; then
         echo "no new commits"
+        return 0
+    fi
+    old=$(git show "$before:VERSION" 2> /dev/null | tr -d '\r\n')
+    new=$(git show "$after:VERSION" 2> /dev/null | tr -d '\r\n')
+    if [ -n "$old" ] && [ -n "$new" ] && [ "$old" != "$new" ]; then
+        echo "v$old → v$new"
+    elif [ -n "$new" ]; then
+        echo "v$new"
+    fi
+    echo "Updating $(git rev-parse --short "$before")..$(git rev-parse --short "$after")"
+    if git merge-base --is-ancestor "$before" "$after"; then
+        echo "Fast-forward"
+    fi
+    if stats=$(LC_ALL=C git diff --no-color --no-ext-diff --no-textconv --stat=52 "$before" "$after" -- 2>/dev/null); then
+        echo "${stats:-0 files changed}"
     else
-        git log --no-merges --format='- %s' -n 30 "$before..HEAD"
-        [ "$n" -gt 30 ] && echo "... and $((n - 30)) more"
+        echo "file statistics unavailable"
     fi
-    gone=$(git rev-list --no-merges --count "HEAD..$before" 2> /dev/null)
-    if [ "${gone:-0}" -gt 0 ]; then
-        echo "not in this branch ($gone):"
-        git log --no-merges --format='- %s' -n 10 "HEAD..$before"
-        [ "$gone" -gt 10 ] && echo "... and $((gone - 10)) more"
-    fi
-    true
 }
 
 # moves the code to what check_update printed; prints what happened

@@ -11,7 +11,21 @@ trait BotMenu
         $this->menu('config');
     }
 
-
+    // Callbacks use zero-based pages. Only the displayed number starts at one.
+    private function pageButtons(string $command, int $page, int $total, string $suffix = '', bool $wrap = true): array
+    {
+        $buttons = [];
+        if ($wrap || $page > 0) {
+            $prev = $page > 0 ? $page - 1 : $total - 1;
+            $buttons[] = ['text' => $wrap ? '<<' : '‹', 'callback_data' => "$command $prev$suffix"];
+        }
+        $buttons[] = ['text' => ($page + 1) . "/$total", 'callback_data' => "$command $page$suffix"];
+        if ($wrap || $page < $total - 1) {
+            $next = $page < $total - 1 ? $page + 1 : 0;
+            $buttons[] = ['text' => $wrap ? '>>' : '›', 'callback_data' => "$command $next$suffix"];
+        }
+        return $buttons;
+    }
 
     public function enterPage()
     {

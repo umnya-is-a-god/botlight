@@ -203,10 +203,28 @@ trait BotDomain
      * $chat (the main admin by default). $force: a new certificate even if
      * the current one is not due.
      */
-    public function certTask(bool $force = false, int $chat = 0)
+    public function certTask(bool $force = false, int $chat = 0, bool $newName = false)
     {
         $chat = $chat ?: (int) ($this->input['chat'] ?? 0);
-        exec('cd /app && nohup php task.php cert ' . ($force ? 'force' : 'due') . ' ' . (int) $chat . ' > /dev/null 2>&1 &');
+        $mode = $force ? 'force' : ($newName ? 'name' : 'due');
+        exec("cd /app && nohup php task.php cert $mode $chat > /dev/null 2>&1 &");
+    }
+
+    // Only the worker holding the certbot lock owns a progress message.
+    public function runCertTask(string $mode, int $chat): void
+    {
+        $notice = 0;
+        if ($mode === 'name' && $chat) {
+            $sent = $this->send($chat, $this->i18n('certificate for new name'), disable_notification: true);
+            $notice = (int) ($sent['result']['message_id'] ?? 0);
+        }
+        try {
+            $this->renewCert($mode === 'force', $chat);
+        } finally {
+            if ($notice > 0) {
+                $this->delete($chat, $notice);
+            }
+        }
     }
 
     /**

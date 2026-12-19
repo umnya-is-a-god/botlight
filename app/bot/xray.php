@@ -965,20 +965,7 @@ trait BotXray
             ];
         }
         if ($page != -1 && $all > 1) {
-            $data[] = [
-                [
-                    'text'          => '<<',
-                    'callback_data' => "/xray " . ($page - 1 >= 0 ? $page - 1 : $all - 1),
-                ],
-                [
-                    'text'          => $page + 1,
-                    'callback_data' => "/xray $page",
-                ],
-                [
-                    'text'          => '>>',
-                    'callback_data' => "/xray " . ($page < $all - 1 ? $page + 1 : 0),
-                ],
-            ];
+            $data[] = $this->pageButtons('/xray', $page, $all);
         }
         $data[] = [
             [

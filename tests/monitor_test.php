@@ -203,13 +203,16 @@ $buttons = function () use ($b) {
 };
 $b->action();
 check('PAC search shows total', $buttons()['/pacSearch'] === '🔍 Search (4)');
+check('PAC shows the current page and total', $buttons()['/pacMenu 0'] === '1/4');
 $main = array_column(array_merge(...$b->menu(return: true)[1]), 'text', 'callback_data');
 check('no PAC count in main menu', $main['/pacMenu 0'] === 'PAC');
 $b->filterPac('EXAMPLE');
+check('PAC counts only matching pages', $buttons()['/pacMenu 0'] === '1/2');
 check('PAC before pagination, includes disabled', $buttons()['/pacSearch'] === '🔍 EXAMPLE (2)' && isset($buttons()['/pacMenu 1'])
     && !isset($buttons()['/deleteAll includelist']));
 $b->input['callback'] = '/pacMenu 1';
 $b->action();
+check('PAC shows the last matching page', $buttons()['/pacMenu 1'] === '2/2');
 $id = $b->shortId('two.example');
 check('filtered page has stable id', isset($buttons()["/changeincludelist $id 1"]));
 $b->input['callback'] = "/changeincludelist $id 1";
@@ -218,6 +221,7 @@ check('toggle correct result', $b->settings['includelist']['two.example'] && iss
 $b->input['callback'] = "/deleteincludelist $id 1";
 $b->action();
 check('delete clamps page', !isset($b->settings['includelist']['two.example']) && $buttons()['/pacSearch'] === '🔍 EXAMPLE (1)');
+check('single page needs no navigation', !isset($buttons()['/pacMenu 0']));
 $b->filterPac('ПРИМЕР');
 check('unicode search', $buttons()['/pacSearch'] === '🔍 ПРИМЕР (1)');
 $b->filterPac('nothing');
@@ -231,6 +235,22 @@ check('reset all pages', isset($buttons()['/pacMenu 2']) && !isset($buttons()['/
 $b->filterPac('nothing');
 $b->addInclude('new.example', 'includelist');
 check('adding domain clears filter', !isset($_SESSION['pacSearch']));
+$ips = ['192.0.2.1', '192.0.2.2', '192.0.2.3'];
+$b->settings['deny'] = $ips;
+$b->denyList();
+check('blocklist wraps from first to last', $buttons()['/denyList 0 0'] === '1/3'
+    && $buttons()['/denyList 2 0'] === '<<' && $buttons()['/denyList 1 0'] === '>>');
+$b->settings['white'] = $ips;
+$b->denyList(2, 1);
+check('ignorelist wraps to first without changing list', $buttons()['/denyList 2 1'] === '3/3'
+    && $buttons()['/denyList 0 1'] === '>>');
+$b->analysisCache = tempnam(sys_get_temp_dir(), 'analysis');
+file_put_contents($b->analysisCache, json_encode(['time' => time(), 'ip' => array_fill_keys($ips, 1)]));
+$b->settings['deny'] = [$ips[0]];
+$b->settings['white'] = [];
+$b->analysisIp(1);
+unlink($b->analysisCache);
+check('analysis page count excludes blocked IPs', $buttons()['/analysisIp 1'] === '2/2');
 $b->input['callback'] = '/rebuild';
 foreach (['ru' => ['05:23 МСК', '24 часа', 'пакетов Alpine'], 'en' => ['02:23 UTC', '24 hours', 'Alpine package']] as $lang => $terms) {
     $b->language = $lang;
@@ -239,4 +259,23 @@ foreach (['ru' => ['05:23 МСК', '24 часа', 'пакетов Alpine'], 'en'
     check("image schedule and update policy in $lang", array_filter($terms, fn($term) => !str_contains($text, $term)) === []
         && isset($buttons()['/rebuildYes']));
 }
+$b->calls = [];
+$report = "v2.1.1 → v2.2\nUpdating 123abcd..abcdef0\nFast-forward\n"
+    . str_repeat(" app/a&b<1>.php | 42 +++++++-----\n", 120) . " 120 files changed";
+$b->sendUpdateReport(1, $report, 42);
+$parts = [];
+$valid = true;
+foreach ($b->calls as [$method, $data]) {
+    $html = $data['text'];
+    $valid = $valid && $method === 'sendMessage' && $data['chat_id'] === 1
+        && $data['reply_to_message_id'] === ($parts ? null : 42)
+        && $data['parse_mode'] === 'HTML' && mb_strlen($html) <= 3096
+        && str_starts_with($html, '<pre>') && str_ends_with($html, '</pre>') && !str_contains($html, '<1>');
+    $parts[] = html_entity_decode(substr($html, 5, -6));
+}
+check('long update reports keep complete escaped file rows in each code block',
+    $valid && count($parts) > 1 && implode("\n", $parts) === $report);
+$b->calls = [];
+$b->sendUpdateReport(1, "not updated: <conflict>");
+check('update errors remain visible', $b->calls[0][1]['text'] === '<pre>not updated: &lt;conflict&gt;</pre>');
 done();

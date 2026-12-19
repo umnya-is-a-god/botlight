@@ -90,8 +90,7 @@ trait BotOpenconnect
         $this->setUpstreamDomainOcserv($pac['domain']);
         // the OpenConnect name is in the certificate: a new one with it
         if (($pac['letsencrypt'] ?? '') === 'letsencrypt' && !empty($pac['domain'])) {
-            $this->certTask(false);
-            $this->send($this->input['chat'], 'the certificate is renewed for the new name: a message follows');
+            $this->certTask(newName: true);
         }
         $this->menu('oc');
     }

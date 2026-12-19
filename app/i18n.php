@@ -81,6 +81,12 @@ $i = [
         'en' => 'allowed clients',
         'ru' => 'разрешённые клиенты',
     ],
+    'without ClientID' => ['en' => 'Without ClientID', 'ru' => 'Без ClientID'],
+    'with ClientID' => ['en' => 'With ClientID', 'ru' => 'С ClientID'],
+    'certificate for new name' => [
+        'en' => 'Checking the certificate for the new subdomain…',
+        'ru' => 'Проверяю сертификат для нового поддомена…',
+    ],
     'adguard client required' => [
         'en' => 'Outside the allowed networks, use an allowed ClientID.',
         'ru' => 'Вне разрешённых сетей нужен ClientID из списка разрешённых.',

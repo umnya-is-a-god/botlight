@@ -334,20 +334,7 @@ trait BotLists
                 $i++;
             }
             if ($all > 1) {
-                $data[] = [
-                    [
-                        'text'          => '<<',
-                        'callback_data' => "/$menu " . ($page - 1 >= 0 ? $page - 1 : $all - 1),
-                    ],
-                    [
-                        'text'          => $page + 1,
-                        'callback_data' => "/$menu $page",
-                    ],
-                    [
-                        'text'          => '>>',
-                        'callback_data' => "/$menu " . ($page < $all - 1 ? $page + 1 : 0),
-                    ],
-                ];
+                $data[] = $this->pageButtons("/$menu", $page, $all);
             }
             // Bulk actions always apply to the entire list.
             if ($query !== '') {

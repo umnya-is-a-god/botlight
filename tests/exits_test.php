@@ -160,16 +160,38 @@ check('AdGuard DoH without ClientID and closed DoT', str_contains($ad['text'], '
     && str_contains($ad['text'], $b->i18n('adguard client required')) && !str_contains($ad['text'], 'tls://')
     && !str_contains($ad['text'], $b->pacData['adminhash']) && !str_contains($ad['text'], $uid));
 $b->dotOpen = true;
+$plain = $b->adguardMenu()['text'];
+check('Without a ClientID each address occurs once', substr_count($plain, 'https://') === 1
+    && substr_count($plain, 'tls://vpn.example.org</code>') === 1 && !str_contains($plain, '<b>With ClientID</b>'));
 $b->pacData['adguardkey'] = 'demo';
 $b->allowedClients[] = 'demo';
 $ad = $b->adguardMenu();
 $controls = array_merge(...$ad['data']);
 check('AdGuard Mini App secrets and active clients', $controls[2]['web_app']['url'] === $panel . 'secrets?s=adguard'
     && $controls[3]['text'] === 'ClientID: demo' && str_ends_with($controls[5]['text'], ' · 4 ' . $b->i18n('on')));
-check('AdGuard DNS URLs with ClientID', str_contains($ad['text'], 'https://vpn.example.org/dns-querydemo/demo</code>')
-    && str_contains($ad['text'], 'tls://demo.vpn.example.org</code>') && !str_contains($ad['text'], $b->i18n('adguard client required')));
+foreach (['en' => ['Without ClientID', 'With ClientID'], 'ru' => ['Без ClientID', 'С ClientID']] as $lang => [$plainTitle, $idTitle]) {
+    $b->language = $lang;
+    $text = $b->adguardMenu()['text'];
+    preg_match_all('~<b>([^<]+)</b>|<code>((?:https|tls)://[^<]+)</code>~', $text, $matches, PREG_SET_ORDER);
+    check("AdGuard $lang separates copyable DNS addresses by ClientID", array_map(fn($m) => $m[2] ?? $m[1], $matches) === [
+        $plainTitle, 'https://vpn.example.org/dns-querydemo', 'tls://vpn.example.org',
+        $idTitle, 'https://vpn.example.org/dns-querydemo/demo', 'tls://demo.vpn.example.org',
+    ] && str_contains($text, $b->i18n('adguard client required')) && !str_contains($text, $uid));
+}
+$b->language = 'en';
+$b->dotOpen = false;
+$text = $b->adguardMenu()['text'];
+check('Closed DoT has one off row and both DoH URLs', substr_count($text, 'DoT (853)') === 1
+    && !str_contains($text, 'tls://') && substr_count($text, 'https://') === 2);
+$b->dotOpen = true;
+$b->allowedClients = [];
+$b->adTls['port_https'] = 0;
+$text = $b->adguardMenu()['text'];
+check('Disabled DoH leaves both DoT URLs and no access warning when unrestricted', !str_contains($text, 'https://')
+    && substr_count($text, 'tls://') === 2 && !str_contains($text, $b->i18n('adguard client required')));
 $b->adTls['port_dns_over_tls'] = 0;
-check('DoT listener disabled inside AdGuard', !str_contains($b->adguardMenu()['text'], 'tls://'));
+check('Disabled listeners leave no ClientID headings or addresses', !str_contains($b->adguardMenu()['text'], '://')
+    && !str_contains($b->adguardMenu()['text'], 'ClientID'));
 $b->adTls = ['enabled' => false];
 check('No DNS links if AdGuard TLS disabled', !str_contains($b->adguardMenu()['text'], '://'));
 $b->dotOpen = false;
@@ -186,6 +208,21 @@ check('exit HTTPS setup prompt', str_contains(json_encode($b->buttons), 'exitHtt
 $b->pacData['letsencrypt'] = 'letsencrypt';
 $b->xray();
 check('owner Mini App', in_array($panel . 'exits', array_column(array_column(array_merge(...$b->buttons), 'web_app'), 'url'), true));
+$pages = clone $b;
+$pages->limit = 1;
+$pages->xr['inbounds'][0]['settings']['clients'] = array_map(fn($i) => [
+    'id' => $pages->uuid(), 'email' => "user$i", 'off' => $i === 4,
+], range(1, 4));
+$pages->xray();
+check('Vless counts active profiles only', in_array(['<<', '1/3', '>>'],
+    array_map(fn($row) => array_column($row, 'text'), $pages->buttons), true));
+$pages->xr['exitRules'] = array_fill_keys(array_map(fn($i) => "host$i.example.org", range(1, 21)), 'direct');
+$pages->exitRulesMenu(1);
+$navigation = $pages->buttons[count($pages->buttons) - 2];
+check('destination pages use ten rules and zero-based callbacks', array_column($navigation, 'text') === ['‹', '2/3', '›']
+    && array_column($navigation, 'callback_data') === ['/exRules 0', '/exRules 1', '/exRules 2']);
+$pages->exitRulesMenu(99);
+check('last destination page has no next arrow', array_column($pages->buttons[count($pages->buttons) - 2], 'text') === ['‹', '3/3']);
 foreach ([[1, -1], [2, 2]] as [$from, $chat]) {
     $b->input['from'] = $from;
     $b->input['chat'] = $chat;

@@ -102,8 +102,7 @@ trait BotAdguard
         $this->adguardSync();
         // the DoT name is in the certificate: a new one with it
         if (($c['letsencrypt'] ?? '') === 'letsencrypt') {
-            $this->certTask(false);
-            $this->send($this->input['chat'], 'the certificate is renewed for the new name: a message follows');
+            $this->certTask(newName: true);
         }
         $this->menu('adguard');
     }
@@ -424,17 +423,30 @@ trait BotAdguard
         $text = [$this->i18n('Menu') . ' -> ' . $this->i18n('ad_title')];
         if ($this->nginxGetTypeCert() && !empty($ad['tls']['enabled'])) {
             $off = $this->i18n('off') . ' ' . $this->i18n('port off');
-            $doh = "https://$domain/dns-query" . $this->getHashBot() . ($clientId !== '' ? "/$clientId" : '');
-            $dot = 'tls://' . ($clientId !== '' ? "$clientId." : '') . $domain;
+            $doh = "https://$domain/dns-query" . $this->getHashBot();
+            $address = static fn(string $url) => '<code>' . htmlspecialchars($url) . '</code>';
             $https = ($ad['tls']['port_https'] ?? 443) === 443;
             $tls = $this->portSwitches()['ad'] && ($ad['tls']['port_dns_over_tls'] ?? 853) === 853;
+            $withId = $clientId !== '' && ($https || $tls);
             if ($this->ip && ($https || $tls)) {
                 $text[] = "IP  <code>{$this->ip}</code>";
             }
-            $text[] = 'DoH (443)  ' . ($https ? '<code>' . htmlspecialchars($doh) . '</code>' : $off);
-            $text[] = 'DoT (853)  ' . ($tls ? '<code>' . htmlspecialchars($dot) . '</code>' : $off);
-            if (($https || $tls) && $allowed && !in_array($clientId, $allowed, true)) {
-                $text[] = $this->i18n('adguard client required');
+            if ($withId) {
+                $text[] = "\n<b>" . $this->i18n('without ClientID') . '</b>';
+            }
+            $text[] = 'DoH (443)  ' . ($https ? $address($doh) : $off);
+            $text[] = 'DoT (853)  ' . ($tls ? $address("tls://$domain") : $off);
+            if ($withId) {
+                $text[] = "\n<b>" . $this->i18n('with ClientID') . '</b>';
+                if ($https) {
+                    $text[] = 'DoH (443)  ' . $address("$doh/$clientId");
+                }
+                if ($tls) {
+                    $text[] = 'DoT (853)  ' . $address("tls://$clientId.$domain");
+                }
+            }
+            if (($https || $tls) && $allowed) {
+                $text[] = "\n<i>" . $this->i18n('adguard client required') . '</i>';
             }
         }
         return [
