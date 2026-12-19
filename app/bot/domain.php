@@ -494,6 +494,24 @@ trait BotDomain
         return preg_replace('~(/pac|/ws|location /dns-query)(?=[\s/;{])~', '${1}' . $h, $template);
     }
 
+    // On first boot ng runs sshd while waiting for the active config.
+    // Only install the candidate if no other process has done so already.
+    public function bootstrapNginx(): bool
+    {
+        $file = BOT_DATA . '/ng/nginx.conf';
+        return bot_lock($file, function () use ($file) {
+            clearstatcache();
+            if (is_file($file) && filesize($file) > 0) {
+                return true;
+            }
+            $pending = "$file.pending";
+            if (is_link($pending) || !is_file($pending) || !filesize($pending)) {
+                return false;
+            }
+            return $this->applyConfig($file, bot_read($pending), 'ng', 'nginx -t -q -c %s');
+        });
+    }
+
     /**
      * Writes nginx.conf and keeps Xray's path in line with it. $reload:
      * reload nginx and restart Xray if its path changed; false while the
@@ -503,8 +521,8 @@ trait BotDomain
     {
         $this->writeAdguardInclude($reload);
         if (!$reload) {
-            // prepare() runs before nginx and Xray. service.php validates
-            // and activates the generated config once their SSH is ready.
+            // bootstrapNginx() handles first boot. Existing installations
+            // keep their active config until the regular service startup.
             bot_write(BOT_DATA . '/ng/nginx.conf.pending', $this->nginxConf());
             return '';
         }

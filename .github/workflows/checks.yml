@@ -83,6 +83,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: hadolint
         run: |
           curl -sSfLo hadolint https://github.com/hadolint/hadolint/releases/download/v2.17.0/hadolint-linux-x86_64
@@ -94,3 +96,36 @@ jobs:
           # the files COMPOSE_FILE (.env) lists, made by make start on a server
           touch docker-compose.ports.yml docker-compose.override.yml
           docker compose config -q
+      - name: First boot with the published images
+        env:
+          IMAGE_TAG: ${{ github.ref_name == 'dev' && 'dev' || 'main' }}
+          IP: 192.0.2.1
+          VER: ci
+        run: |
+          # A clean checkout on a disposable runner. No public ports, bot
+          # credentials or external network access for the containers.
+          mkdir data
+          echo '<?php $c = ["key" => "12345:test"];' > data/config.php
+          echo 'TELEGRAM_API=127.0.0.1' > override.env
+          touch config/location.conf config/override.conf
+          sh scripts/migrate_data.sh
+          sh scripts/ports.sh
+          cp tests/nginx_boot.yml docker-compose.override.yml
+          test ! -e data/ng/nginx.conf
+          trap 'docker compose down -v' EXIT
+          # Upstream must become healthy before the service container starts.
+          if ! docker compose up -d --quiet-pull --no-build --wait --wait-timeout 80 up; then
+            docker compose logs --tail 30 php ng up
+            sudo tail -n 25 logs/php_error logs/nginx_error || true
+            exit 1
+          fi
+          docker compose exec -T php sh -ec '
+            test -s /data/ng/nginx.conf
+            test ! -e /data/ng/nginx.conf.pending
+            mkdir -p /acme/.well-known/acme-challenge
+            echo ready > /acme/.well-known/acme-challenge/check
+            test "$(wget -qO- -T 5 http://ng/.well-known/acme-challenge/check)" = ready
+          '
+          docker compose up -d --quiet-pull --no-build --wait --wait-timeout 120 service
+          docker compose exec -T ng nginx -t -q -c /etc/nginx/bot/nginx.conf
+          docker compose exec -T up nginx -t -q -c /etc/nginx/bot/upstream.conf

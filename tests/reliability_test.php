@@ -135,7 +135,36 @@ try {
 } catch (RuntimeException $e) {
     check('Xray never pending', !file_exists(BOT_DATA . '/test-xr') && !file_exists(BOT_DATA . '/test-xr.pending'));
 }
-$b->applyConfig(BOT_DATA . '/ng/nginx.conf', 'nginx candidate', 'ng', 'nginx -t -q -c %s');
+$boot = new class('test', []) extends Bot {
+    public ?int $rc = null;
+    public array $commands = [];
+    public function sshRun($cmd, $service, $wait = true, $log = '/dev/null'): array
+    {
+        $this->commands[] = [$service, $cmd];
+        return ['rc' => $this->rc, 'err' => '', 'out' => ''];
+    }
+    public function configRejected(string $what, string $error) {}
+};
+$ng = BOT_DATA . '/ng/nginx.conf';
+check('first boot without a candidate cannot activate nginx', !$boot->bootstrapNginx() && !file_exists($ng));
+bot_write("$ng.pending", 'initial');
+check('first boot waits for SSH without activating nginx', !$boot->bootstrapNginx() &&
+    !file_exists($ng) && bot_read("$ng.pending") === 'initial');
+$boot->rc = 1;
+check('rejected initial nginx config stays inactive', !$boot->bootstrapNginx() &&
+    !file_exists($ng) && !file_exists("$ng.pending") && !file_exists("$ng.new"));
+bot_write("$ng.pending", 'initial');
+$boot->rc = 0;
+$boot->commands = [];
+check('first boot tests and activates nginx without reload', $boot->bootstrapNginx() &&
+    $boot->commands === [['ng', "nginx -t -q -c '/etc/nginx/bot/nginx.conf.new'"]] &&
+    bot_read($ng) === 'initial' && !file_exists("$ng.pending"));
+$boot->commands = [];
+bot_write("$ng.pending", 'later change');
+check('delayed bootstrap leaves active and pending configs alone', $boot->bootstrapNginx() &&
+    !$boot->commands && bot_read($ng) === 'initial' && bot_read("$ng.pending") === 'later change');
+
+$b->applyConfig($ng, 'nginx candidate', 'ng', 'nginx -t -q -c %s');
 $b->rc = 0;
 $b->retryPendingConfigs();
 check('retry validates and activates candidate', bot_read(BOT_DATA . '/ng/nginx.conf') === 'nginx candidate'
