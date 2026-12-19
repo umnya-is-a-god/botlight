@@ -38,9 +38,11 @@ RUN apk upgrade --no-cache \
     protobuf-c-dev \
     llhttp-dev \
     && cd /tmp \
-    && wget https://www.infradead.org/ocserv/download/ocserv-${ocserv_version}.tar.xz \
-    && echo "${ocserv_sha512}  ocserv-${ocserv_version}.tar.xz" | sha512sum -c - \
-    && tar -xf ocserv-${ocserv_version}.tar.xz \
+    && archive="ocserv-${ocserv_version}.tar.xz" \
+    && (wget -T 30 -O "$archive" "https://www.infradead.org/ocserv/download/$archive" \
+        || wget -T 30 -O "$archive" "https://distfiles.alpinelinux.org/distfiles/edge/$archive") \
+    && echo "${ocserv_sha512}  $archive" | sha512sum -c - \
+    && tar -xf "$archive" \
     && cd ocserv-${ocserv_version} \
     && patch -p1 --fuzz=0 < /tmp/ocserv-redirect.patch \
     && meson setup build --prefix=/usr --buildtype=release \

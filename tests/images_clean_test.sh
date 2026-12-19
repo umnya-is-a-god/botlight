@@ -9,7 +9,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/scripts" "$tmp/bin"
 cp scripts/images.sh "$tmp/scripts/"
-printf 'IMAGE=alpine:3.24\n' > "$tmp/.env"
+printf 'IMAGE=alpine:3.25\n' > "$tmp/.env"
 r=ghcr.io/umnya-is-a-god/botlight
 # the stub: "docker images" lists these; image inspect fails and pull
 # fails (missing, not downloadable) when $tmp/missing exists
@@ -54,7 +54,7 @@ touch "$tmp/missing"
 images ensure
 check 'built here: the images built' grep -q 'compose .* build --pull --no-cache' "$tmp/calls"
 check 'built here: the build cache removed' called 'builder prune -af'
-check 'built here: the base images removed' called 'rmi alpine:3.24'
+check 'built here: the base images removed' called 'rmi alpine:3.25'
 check 'built here: golang too' called 'rmi golang:alpine'
 check 'built here: cleaned once' test "$(grep -c 'builder prune' "$tmp/calls")" -eq 1
 

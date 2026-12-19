@@ -54,7 +54,7 @@ buildclean() {
     local base
     docker builder prune -af > /dev/null 2>&1
     base=$(sed -n 's/^IMAGE=//p' .env override.env 2> /dev/null | tr -d '\r' | tail -n 1)
-    for b in "${base:-alpine:3.24}" golang:alpine adguard/adguardhome; do
+    for b in "${base:-alpine:3.25}" golang:alpine adguard/adguardhome; do
         docker rmi "$b" > /dev/null 2>&1
     done
     true

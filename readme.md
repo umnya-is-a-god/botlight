@@ -401,7 +401,7 @@ GitHub берёт расписание и шаги плановой сборки
 | dnstt | `dockerfile/dnstt.dockerfile`: `dnstt_version` | https://www.bamsoftware.com/git/dnstt.git (теги `v1.ГГГГММДД.0`) |
 | microsocks | `dockerfile/wireguard.dockerfile`: `microsocks_commit` | https://github.com/rofl0r/microsocks/commits |
 | серия sing-box | `dockerfile/php.dockerfile`: `singbox_series` | Releases sing-box (переход на 1.15 и дальше) |
-| Alpine (основная версия) | `.env`: `IMAGE=alpine:3.24` | https://alpinelinux.org/releases/ |
+| Alpine (основная версия) | `.env`: `IMAGE=alpine:3.25` | https://alpinelinux.org/releases/ |
 | JSONEditor (редактор шаблонов в Mini App) | `app/webapp/jsoneditor.min.js` (версия в начале файла) | https://www.npmjs.com/package/jsoneditor |
 
 Последняя версия проекта на GitHub — командой (здесь для `actions/checkout`; для PHPStan без `v` в шаблоне):
