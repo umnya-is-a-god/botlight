@@ -77,6 +77,7 @@ foreach ([false, true] as $disabled) {
             $udp = trim(($disabled ? '' : '443') . ($dnstt ? ' 53' : ''));
             check("mirror downloads TCP [$tcp], UDP [$udp]", $method === 'sendDocument' && $file->postname === 'socat.sh'
                 && str_contains($file->data, "TARGET=\"192.0.2.1\"\nTCP_PORTS=\"$tcp\"\nUDP_PORTS=\"$udp\"")
+                && str_contains($file->data, "\nNAME=bridge\n")
                 && !str_contains($file->data, '~ip~') && !str_contains($file->data, 'fixture'));
         }
     }
