@@ -95,13 +95,14 @@ start_report() {
 # The bot token goes to curl in a config file (mode 600), not on the
 # command line, where every process on the host could read it.
 tg() {
-    local method="$1" json="$2" cfg
-    [ -n "$_key" ] || return
+    local method="$1" json="$2" cfg reply
+    [ -n "$_key" ] || return 1
     cfg=$(mktemp) || return
     chmod 600 "$cfg"
     printf 'url = "https://%s/bot%s/%s"\n' "$TELEGRAM_API" "$_key" "$method" > "$cfg"
-    printf '%s' "$json" | curl -s -K "$cfg" -H "Content-Type: application/json" -X POST --data-binary @- > /dev/null
+    reply=$(printf '%s' "$json" | curl -fs -K "$cfg" -H "Content-Type: application/json" -X POST --data-binary @-) || reply=""
     rm -f "$cfg"
+    [[ "$reply" =~ \"ok\"[[:space:]]*:[[:space:]]*true ]]
 }
 
 # a backup from the bot before anything stops, only when there is
@@ -158,7 +159,7 @@ json_str() {
 # a step: the bot's note ("update...", the menu the button was in) shows it;
 # not a draft: Telegram for Android crashed on those
 tg_draft() {
-    [ -n "$_msg_id" ] || return 0
+    [[ "$_msg_id" =~ ^[1-9][0-9]*$ ]] || return 1
     tg editMessageText "{\"chat_id\":$_chat_id,\"message_id\":$_msg_id,\"text\":$(json_str "$1")}"
 }
 
@@ -344,7 +345,8 @@ do
             else
                 report="$service: port change failed, check service and bindings"
             fi
-            tg sendMessage "{\"chat_id\":$_chat_id,\"text\":$(json_str "$report")}"
+            # Replace "Applying port settings…" with the outcome before restoring the menu.
+            tg_draft "$report" || tg sendMessage "{\"chat_id\":$_chat_id,\"text\":$(json_str "$report")}"
             back_to_menu
             continue
         fi
