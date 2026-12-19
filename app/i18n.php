@@ -45,8 +45,6 @@ $i = [
     'pac reset' => ['en' => 'Reset', 'ru' => 'Сбросить'],
     'exit user' => ['en' => 'Server exit', 'ru' => 'Выход с сервера'],
     'exit default' => ['en' => 'Default', 'ru' => 'Общий'],
-    'exit enable' => ['en' => 'Enable rule', 'ru' => 'Включить правило'],
-    'exit disable' => ['en' => 'Disable rule', 'ru' => 'Выключить правило'],
     'exit direct' => ['en' => 'direct', 'ru' => 'напрямую'],
     'reset failed' => ['en' => 'Xray reset not confirmed. Saved totals kept.', 'ru' => 'Xray не подтвердил сброс. Сохранённые итоги оставлены.'],
     'cdn'                  => [

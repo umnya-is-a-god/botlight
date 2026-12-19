@@ -261,6 +261,24 @@ $pages->exitRulesMenu(1);
 $navigation = $pages->buttons[count($pages->buttons) - 2];
 check('destination pages use ten rules and zero-based callbacks', array_column($navigation, 'text') === ['‹', '2/3', '›']
     && array_column($navigation, 'callback_data') === ['/exRules 0', '/exRules 1', '/exRules 2']);
+$toggle = $pages->buttons[1][0]['callback_data'];
+$pages->input['callback'] = $toggle;
+$pages->action();
+check('tap disables the destination on its own page', isset($pages->xr['exitRulesOff']['host11.example.org'])
+    && str_starts_with($pages->buttons[1][0]['text'], '🔴 host11.example.org')
+    && $pages->buttons[count($pages->buttons) - 2] === $navigation);
+$changes = $pages->changes;
+$pages->action();
+check('repeated disable cannot reactivate a rule or open the editor', $pages->changes === $changes
+    && isset($pages->xr['exitRulesOff']['host11.example.org']) && $pages->buttons[count($pages->buttons) - 2] === $navigation);
+$pages->input['callback'] = $pages->buttons[1][0]['callback_data'];
+$pages->action();
+check('tap enables the same destination without losing its exit', !isset($pages->xr['exitRulesOff']['host11.example.org'])
+    && $pages->xr['exitRules']['host11.example.org'] === 'direct' && $pages->changes === $changes + 1
+    && str_starts_with($pages->buttons[1][0]['text'], '🟢 host11.example.org'));
+$pages->input['callback'] = '/ex r' . $pages->shortId('host11.example.org');
+$pages->action();
+check('editor returns to the same destination page', end($pages->buttons)[0]['callback_data'] === '/exRules 1');
 $pages->exitRulesMenu(99);
 check('last destination page has no next arrow', array_column($pages->buttons[count($pages->buttons) - 2], 'text') === ['‹', '3/3']);
 foreach ([[1, -1], [2, 2]] as [$from, $chat]) {
@@ -397,12 +415,32 @@ check('specific IPs and subnets precede larger networks', array_slice($b->sets, 
 $b->xr = $merged;
 $target = '/ex r' . $b->shortId('test.org');
 $click('/exRules');
-check('disabled destination is marked', str_contains(json_encode($b->buttons, JSON_UNESCAPED_UNICODE), '🔴 test.org'));
+check('address and exit are separate buttons for domains and subnets',
+    array_column($b->buttons[1], 'text') === ['🟢 example.org', '↗ de']
+    && array_column($b->buttons[2], 'text') === ['🟢 192.0.2.0/24', '→ direct']
+    && array_column($b->buttons[3], 'text') === ['🔴 test.org', '→ WARP']
+    && array_column($b->buttons[3], 'callback_data') === ["$target enable", $target]);
+$click($b->buttons[4][0]['callback_data']);
+check('disabled subnet keeps WARP but leaves Xray routing',
+    array_column($b->buttons[4], 'text') === ['🔴 2001:db8::/64', '→ WARP']
+    && !in_array(['2001:db8::/64'], array_column($b->xr['routing']['rules'], 'ip'), true));
+$click($b->buttons[4][0]['callback_data']);
+check('enabled subnet returns to Xray routing', $b->xr == $merged && $b->buttons[4][0]['text'] === '🟢 2001:db8::/64');
+$b->reject = true;
+$click($b->buttons[3][0]['callback_data']);
+check('failed write leaves the saved indicator in the list', $b->buttons[3][0]['text'] === '🔴 test.org' && $b->xr == $merged);
+$b->reject = false;
+$click($b->buttons[3][1]['callback_data']);
+$editor = array_column(array_merge(...$b->buttons), 'callback_data');
+check('exit opens the selector with delete and no second toggle', in_array("$target delete", $editor, true)
+    && in_array("$target node-de", $editor, true) && !array_intersect(["$target enable", "$target disable"], $editor)
+    && $b->xr == $merged);
 $click("$target direct");
-check('changing a disabled rule keeps it off', isset($b->xr['exitRulesOff']['test.org']) && $b->xr['exitRules']['test.org'] === 'direct');
-$click("$target enable");
-check('enable migrated rule', str_contains(json_encode($b->xr['routing']), 'domain:test.org'));
-$click("$target disable");
+check('changing a disabled rule keeps it off', isset($b->xr['exitRulesOff']['test.org']) && $b->xr['exitRules']['test.org'] === 'direct'
+    && array_column($b->buttons[3], 'text') === ['🔴 test.org', '→ direct']);
+$click($b->buttons[3][0]['callback_data']);
+check('enable migrated rule', $b->buttons[3][0]['text'] === '🟢 test.org' && str_contains(json_encode($b->xr['routing']), 'domain:test.org'));
+$click($b->buttons[3][0]['callback_data']);
 $click("$target delete");
 $b->xrayUpdateRules();
 check('deletion survives restart', !isset($b->xr['exitRules']['test.org']) && !isset($b->xr['exitRulesOff']['test.org']));
