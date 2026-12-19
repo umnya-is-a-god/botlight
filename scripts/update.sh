@@ -26,30 +26,83 @@ echo "$$" > "$pwd/.update_pid"
 last_fetch=0
 last_images=0
 
-# the containers after a change of images: all running, none unhealthy,
-# within 5 minutes; else prints the ones that are not
+# Compose can return no rows even if it exits successfully. Check the
+# full service list and require an explicit success from our healthchecks.
 healthy() {
-    local i bad=""
+    local required rows i bad="" disabled=0
+    [ -d update/oc.disabled ] && disabled=1
+    if ! required=$(docker compose config --services 2>/dev/null) || [ -z "$required" ]; then
+        echo "cannot list Compose services"
+        return 1
+    fi
     for i in $(seq 1 60); do
-        bad=$(docker compose ps -a --format '{{.Service}} {{.State}} {{.Health}}' 2> /dev/null \
-            | awk '$2 != "running" || $3 == "unhealthy" || $3 == "starting"')
-        [ -z "$bad" ] && return 0
+        if rows=$(docker compose ps -a --format '{{.Service}} {{.State}} {{.Health}}' 2>/dev/null) && [ -n "$rows" ]; then
+            bad=$(awk -v names="$required" -v disabled="$disabled" '
+                BEGIN { n=split(names,a,"\n") }
+                $1=="oc" && disabled {next}
+                NF {
+                    seen[$1]=1
+                    if ($2!="running" || ($3!="" && $3!="healthy") ||
+                        ($1 ~ /^(php|service|ng|up|ad|xr)$/ && $3!="healthy")) print
+                }
+                END { for (i=1;i<=n;i++) if (!seen[a[i]] && !(disabled && a[i]=="oc")) print a[i], "missing" }
+            ' <<< "$rows") || return 1
+            [ -z "$bad" ] && return 0
+        else
+            bad="cannot read container status"
+        fi
         [ "$i" -lt 60 ] && sleep 5
     done
     printf '%s\n' "$bad"
     return 1
 }
 
+start_checked() {
+    tg_draft "launching the bot"
+    if ! make start; then
+        failure="make start failed"
+        return 1
+    fi
+    tg_draft "checking the containers"
+    failure=$(healthy)
+}
+
+start_report() {
+    local failure changed status
+    if start_checked; then
+        status="bot started"
+    elif [[ "$cmd" == 3 ]]; then
+        report="$report\nnew images failed: $failure"
+        : > "$pwd/update/restarting"
+        changed=${images##*new: }
+        if ! bash "$pwd/scripts/images.sh" rollback "$changed"; then
+            status="START FAILED: image rollback failed"
+        elif start_checked; then
+            status="bot started with previous images"
+        else
+            status="START FAILED after image rollback: $failure"
+        fi
+    else
+        status="START FAILED: $failure"
+    fi
+    if [[ "$cmd" == 3 && "$status" == "bot started"* ]]; then
+        : > "$pwd/update/images"
+        bash "$pwd/scripts/images.sh" prune
+    fi
+    tg_result "$(printf '%b' "$status$report$backup_note")"
+}
+
 # The bot token goes to curl in a config file (mode 600), not on the
 # command line, where every process on the host could read it.
 tg() {
-    local method="$1" json="$2" cfg
-    [ -n "$_key" ] || return
+    local method="$1" json="$2" cfg reply
+    [ -n "$_key" ] || return 1
     cfg=$(mktemp) || return
     chmod 600 "$cfg"
     printf 'url = "https://%s/bot%s/%s"\n' "$TELEGRAM_API" "$_key" "$method" > "$cfg"
-    printf '%s' "$json" | curl -s -K "$cfg" -H "Content-Type: application/json" -X POST --data-binary @- > /dev/null
+    reply=$(printf '%s' "$json" | curl -fs -K "$cfg" -H "Content-Type: application/json" -X POST --data-binary @-) || reply=""
     rm -f "$cfg"
+    [[ "$reply" =~ \"ok\"[[:space:]]*:[[:space:]]*true ]]
 }
 
 # a backup from the bot before anything stops, only when there is
@@ -106,8 +159,13 @@ json_str() {
 # a step: the bot's note ("update...", the menu the button was in) shows it;
 # not a draft: Telegram for Android crashed on those
 tg_draft() {
-    [ -n "$_msg_id" ] || return 0
+    [[ "$_msg_id" =~ ^[1-9][0-9]*$ ]] || return 1
     tg editMessageText "{\"chat_id\":$_chat_id,\"message_id\":$_msg_id,\"text\":$(json_str "$1")}"
+}
+
+# Finish in the progress message. If it is unavailable, still deliver the result.
+tg_result() {
+    tg_draft "$1" || tg sendMessage "{\"chat_id\":$_chat_id,\"text\":$(json_str "$1")}"
 }
 
 # git verify-tag with the key in ./data/update-signing-key: a GPG public
@@ -171,28 +229,31 @@ check_update() {
     echo "$ref"
 }
 
-# what an update brought since commit $1: the version if it changed, the
-# new commits (subjects, newest first) and, after a change of branch, the
-# ones the new branch does not have; the bot shows it after the restart
+# Compare the two installed commits, including when checkout changed
+# branches before the merge. Local files and the stash are not in the diff.
 changes_since() {
-    local before="$1" old new n gone
-    old=$(git show "$before:VERSION" 2> /dev/null | tr -d '\r\n')
-    new=$(tr -d '\r\n' < VERSION 2> /dev/null)
-    [ -n "$old" ] && [ "$old" != "$new" ] && echo "v$old → v$new"
-    n=$(git rev-list --no-merges --count "$before..HEAD" 2> /dev/null)
-    if [ "${n:-0}" -eq 0 ]; then
+    local before="$1" after old new stats
+    after=$(git rev-parse -q --verify HEAD)
+    if [ "$before" = "$after" ]; then
         echo "no new commits"
+        return 0
+    fi
+    old=$(git show "$before:VERSION" 2> /dev/null | tr -d '\r\n')
+    new=$(git show "$after:VERSION" 2> /dev/null | tr -d '\r\n')
+    if [ -n "$old" ] && [ -n "$new" ] && [ "$old" != "$new" ]; then
+        echo "v$old → v$new"
+    elif [ -n "$new" ]; then
+        echo "v$new"
+    fi
+    echo "Updating $(git rev-parse --short "$before")..$(git rev-parse --short "$after")"
+    if git merge-base --is-ancestor "$before" "$after"; then
+        echo "Fast-forward"
+    fi
+    if stats=$(LC_ALL=C git diff --no-color --no-ext-diff --no-textconv --stat=52 "$before" "$after" -- 2>/dev/null); then
+        echo "${stats:-0 files changed}"
     else
-        git log --no-merges --format='- %s' -n 30 "$before..HEAD"
-        [ "$n" -gt 30 ] && echo "... and $((n - 30)) more"
+        echo "file statistics unavailable"
     fi
-    gone=$(git rev-list --no-merges --count "HEAD..$before" 2> /dev/null)
-    if [ "${gone:-0}" -gt 0 ]; then
-        echo "not in this branch ($gone):"
-        git log --no-merges --format='- %s' -n 10 "HEAD..$before"
-        [ "$gone" -gt 10 ] && echo "... and $((gone - 10)) more"
-    fi
-    true
 }
 
 # moves the code to what check_update printed; prints what happened
@@ -289,7 +350,7 @@ do
             else
                 report="$service: port change failed, check service and bindings"
             fi
-            tg sendMessage "{\"chat_id\":$_chat_id,\"text\":$(json_str "$report")}"
+            tg_result "$report"
             back_to_menu
             continue
         fi
@@ -338,13 +399,17 @@ do
             # new images downloaded while everything still runs; the
             # current ones are kept as <tag>-prev
             tg_draft "downloading the images"
-            images=$(bash "$pwd/scripts/images.sh" update 2>&1)
+            if ! images=$(bash "$pwd/scripts/images.sh" update 2>&1) || [[ "$images" != *"new: "* ]]; then
+                tg sendMessage "{\"chat_id\":$_chat_id,\"text\":\"Image update failed before restart\"}"
+                back_to_menu
+                continue
+            fi
             report="\n\nimages: $images"
-            if [[ "$images" == "new: none" ]]
+            if [[ "$images" == *"new: none" ]]
             then
                 # nothing new: no restart
                 : > "$pwd/update/images"
-                tg sendMessage "{\"chat_id\":$_chat_id,\"text\":$(json_str "the images are up to date, nothing was restarted")}"
+                tg sendMessage "{\"chat_id\":$_chat_id,\"text\":$(json_str "$images. Nothing was restarted.")}"
                 back_to_menu
                 continue
             fi
@@ -352,7 +417,11 @@ do
         fi
 
         tg_draft "stopping the bot"
-        docker compose down --remove-orphans
+        if ! docker compose down --remove-orphans; then
+            tg sendMessage "{\"chat_id\":$_chat_id,\"text\":\"STOP FAILED: check Docker Compose\"}"
+            back_to_menu
+            continue
+        fi
         # the bot starts quietly: the report comes from here, then the menu
         # (Bot::sslip skips its start message and menu once)
         : > "$pwd/update/restarting"
@@ -362,29 +431,12 @@ do
             if result=$(apply_update "$ref" 2>&1); then
                 report="\n\nupdated"
             else
-                report="\n\nUPDATE FAILED, the bot runs the previous version"
+                report="\n\nUPDATE FAILED, check the installed version"
             fi
             printf '%s\n' "$result" > ./update/message
         fi
 
-        tg_draft "launching the bot"
-        make start
-
-        if [[ "$cmd" == "3" ]]
-        then
-            tg_draft "checking the containers"
-            if ! bad=$(healthy); then
-                # the new images do not run here: the previous ones back
-                bash "$pwd/scripts/images.sh" rollback
-                : > "$pwd/update/restarting"
-                make start
-                report="$report\nnot healthy with the new images:\n$bad\nthe previous images are back"
-            fi
-            : > "$pwd/update/images"
-            bash "$pwd/scripts/images.sh" prune
-        fi
-
-        tg sendMessage "{\"chat_id\":$_chat_id,\"text\":$(json_str "$(printf '%b' "bot started$report$backup_note")")}"
+        start_report
         back_to_menu
 
         bash "$pwd/scripts/update.sh" &

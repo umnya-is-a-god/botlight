@@ -5,7 +5,7 @@ LABEL org.botlight.project=vpnbot
 # microsocks is built from a fixed commit; wgcf is the newest release at
 # least 3 days old, checked against the SHA-256 GitHub lists for the file
 # (scripts/release.sh)
-ARG microsocks_commit=307950cb1296b521fe86384fd695062ade5304b5
+ARG microsocks_commit=c43465543bb79628e9b401c225d2641518729283
 COPY scripts/release.sh /tmp/release.sh
 # security updates of the base image's packages (ca-certificates, openssl, ...)
 # on every build, not only what the base image was pulled with

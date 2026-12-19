@@ -14,12 +14,26 @@ class ExitTestBot extends Bot
     public array $pacData = ['hashbot' => 'demo', 'transport' => 'Reality', 'domain' => 'vpn.example.org'];
     public array $buttons = [];
     public array $allowedClients = [];
-    public function getAdguard(): array { return ['dns' => ['allowed_clients' => $this->allowedClients]]; }
+    public array $adClients = [];
+    public bool $dotOpen = false;
+    public array $adTls = ['enabled' => true];
+    public function portSwitches(): array { return ['ad' => $this->dotOpen, 'dnstt' => false]; }
+    public function getAdguard(): array
+    {
+        return [
+            'dns' => ['allowed_clients' => $this->allowedClients],
+            'clients' => ['persistent' => $this->adClients],
+            'tls' => $this->adTls,
+        ];
+    }
     public int $changes = 0;
     public bool $reject = false;
     public bool $legacyTemplate = false;
     public array $sets = [];
     public function setPacConf(array $conf) { $this->pacData = $conf; }
+    // These fixtures exercise route migration without running containers.
+    protected function checkRestore(array $json): void {}
+    public function writeWebSecrets() {}
     public function importPac(array $pac) { $this->pacData = $pac; }
     public function cloakNginx($reload = true) {}
     public function setUpstreamDomain($domain) {}
@@ -132,6 +146,14 @@ foreach (['Reality', 'Websocket', 'xhttp'] as $transport) {
         && !in_array([], $b->buttons, true));
 }
 $b->pacData['transport'] = 'Reality';
+$disabled = clone $b;
+$qr = $disabled->linkXray(0, 2);
+$disabled->xr['inbounds'][0]['settings']['clients'][0]['off'] = $uid;
+$disabled->xr['inbounds'][0]['settings']['clients'][0]['id'] = $b->uuid();
+$disabled->userXr(0);
+check('disabled profile keeps its real links and QR without opening a disabled endpoint',
+    str_starts_with($disabled->linkXray(0), "vless://$uid@") && $disabled->linkXray(0, 2) === $qr
+    && !str_contains(json_encode($disabled->buttons), 'web_app'));
 $b->xr['outbounds'][] = $b->parseExit('West_123-ABC', $url);
 $click("/ex u$uid node-West_123-ABC");
 check('mixed-case name can be selected for a user', ($b->xr['inbounds'][0]['settings']['clients'][0]['serverExit'] ?? '') === 'node-West_123-ABC'
@@ -145,14 +167,82 @@ check('AdGuard has exactly seven controls', array_map(fn($button) => $button['ca
     === [$panel, '/adguardpsswd', '/secrets adguard', '/setAdguardKey', '/adguardreset', '/adgAllowed', '/menu']);
 check('AdGuard ClientID and reset share a row', array_column($ad['data'][2], 'callback_data') === ['/setAdguardKey', '/adguardreset']
     && array_column($ad['data'][3], 'callback_data') === ['/adgAllowed']);
-check('AdGuard no browser link or configured clients', !str_contains($ad['text'], 'https://')
-    && $controls[3]['text'] === 'ClientID' && str_ends_with($controls[5]['text'], $b->i18n('off')));
+check('AdGuard no browser link or configured clients', !str_contains($ad['text'], 'https://') && !str_contains($ad['text'], 'tls://')
+    && $controls[3]['text'] === 'ClientID' && str_ends_with($controls[5]['text'], ' · 0 ' . $b->i18n('off')));
 $b->pacData['letsencrypt'] = 'letsencrypt';
+$b->adClients = $b->adguardClientsConf([])['clients']['persistent'];
+$b->allowedClients = ['10.10.0.0/24', '10.0.2.0/24', $uid];
+$ad = $b->adguardMenu();
+check('only allowed client names are shown', str_contains($ad['text'], 'VLESS · alpha') && !str_contains($ad['text'], 'beta'));
+check('AdGuard DoH without ClientID and closed DoT', str_contains($ad['text'], 'https://vpn.example.org/dns-querydemo</code>')
+    && str_contains($ad['text'], $b->i18n('adguard client required')) && !str_contains($ad['text'], 'tls://')
+    && !str_contains($ad['text'], $b->pacData['adminhash']) && !str_contains($ad['text'], $uid));
+$b->dotOpen = true;
+$plain = $b->adguardMenu()['text'];
+check('Without a ClientID each address occurs once', substr_count($plain, 'https://') === 1
+    && substr_count($plain, 'tls://vpn.example.org</code>') === 1 && !str_contains($plain, '<b>With ClientID</b>'));
 $b->pacData['adguardkey'] = 'demo';
-$b->allowedClients = ['demo'];
-$controls = array_merge(...$b->adguardMenu()['data']);
+$b->allowedClients = $b->adguardClientsConf([])['dns']['allowed_clients'];
+$ad = $b->adguardMenu();
+$controls = array_merge(...$ad['data']);
 check('AdGuard Mini App secrets and active clients', $controls[2]['web_app']['url'] === $panel . 'secrets?s=adguard'
-    && $controls[3]['text'] === 'ClientID: demo' && str_ends_with($controls[5]['text'], $b->i18n('on')));
+    && $controls[3]['text'] === 'ClientID: demo' && str_ends_with($controls[5]['text'], ' · 5 ' . $b->i18n('on')));
+foreach (['en' => ['Without ClientID', 'With ClientID'], 'ru' => ['Без ClientID', 'С ClientID']] as $lang => [$plainTitle, $idTitle]) {
+    $b->language = $lang;
+    $text = $b->adguardMenu()['text'];
+    preg_match_all('~<b>([^<]+)</b>|<code>((?:https|tls)://[^<]+)</code>~', $text, $matches, PREG_SET_ORDER);
+    check("AdGuard $lang separates copyable DNS addresses by ClientID", array_map(fn($m) => $m[2] ?? $m[1], $matches) === [
+        $plainTitle, 'https://vpn.example.org/dns-querydemo', 'tls://vpn.example.org',
+        $idTitle, 'https://vpn.example.org/dns-querydemo/demo', 'tls://demo.vpn.example.org',
+        $b->i18n('adguard allowed list'),
+    ] && str_contains($text, $b->i18n('adguard client required')) && !str_contains($text, $uid));
+    check("AdGuard $lang lists all five entries above the controls", str_ends_with(strip_tags($text),
+        "Docker · 10.10.0.0/24\nOpenConnect · 10.0.2.0/24\nClientID · demo\nVLESS · alpha\nVLESS · beta"));
+}
+$list = clone $b;
+$list->limit = 2;
+$list->input['callback'] = '/adgClients 1';
+$list->action();
+check('allowed client navigation keeps the toggle and total', array_column($list->buttons[0], 'text') === ['<<', '2/3', '>>']
+    && array_column($list->buttons[0], 'callback_data') === ['/adgClients 0', '/adgClients 1', '/adgClients 2']
+    && $list->buttons[4][0]['callback_data'] === '/adgAllowed' && str_contains($list->buttons[4][0]['text'], ' · 5 '));
+check('allowed client pages clamp after changes', str_ends_with($list->adguardMenu(99)['text'], "VLESS · beta"));
+$list->allowedClients = ['2001:db8::/64', $remote];
+$text = $list->adguardMenu()['text'];
+check('address is visible, unknown client IDs are private', str_contains($text, '2001:db8::/64')
+    && str_contains($text, 'Неизвестный клиент') && !str_contains($text, $remote));
+$list->adTls = ['enabled' => false];
+$list->limit = 100;
+$list->allowedClients = $list->adClients = [];
+foreach (range(1, 100) as $n) {
+    $list->allowedClients[] = $id = $list->uuid();
+    $list->adClients[] = ['ids' => [$id], 'name' => '<&>' . str_repeat('а', 54) . $n];
+}
+$long = $list->adguardMenu();
+check('long names stay inside one escaped Telegram message without TLS', mb_strlen($long['text']) < 3096
+    && str_contains($long['text'], '&lt;&amp;&gt;') && $long['data'][0][0]['text'] === '<<'
+    && str_ends_with($list->adguardMenu(99)['text'], '100'));
+$list->allowedClients = [];
+$empty = $list->adguardMenu(1);
+check('unrestricted DNS hides the list and navigation', !str_contains($empty['text'], $list->i18n('adguard allowed list'))
+    && count($empty['data']) === 5 && $empty['data'][3][0]['callback_data'] === '/adgAllowed');
+$b->language = 'en';
+$b->dotOpen = false;
+$text = $b->adguardMenu()['text'];
+check('Closed DoT has one off row and both DoH URLs', substr_count($text, 'DoT (853)') === 1
+    && !str_contains($text, 'tls://') && substr_count($text, 'https://') === 2);
+$b->dotOpen = true;
+$b->allowedClients = [];
+$b->adTls['port_https'] = 0;
+$text = $b->adguardMenu()['text'];
+check('Disabled DoH leaves both DoT URLs and no access warning when unrestricted', !str_contains($text, 'https://')
+    && substr_count($text, 'tls://') === 2 && !str_contains($text, $b->i18n('adguard client required')));
+$b->adTls['port_dns_over_tls'] = 0;
+check('Disabled listeners leave no ClientID headings or addresses', !str_contains($b->adguardMenu()['text'], '://')
+    && !str_contains($b->adguardMenu()['text'], 'ClientID'));
+$b->adTls = ['enabled' => false];
+check('No DNS links if AdGuard TLS disabled', !str_contains($b->adguardMenu()['text'], '://'));
+$b->dotOpen = false;
 unset($b->pacData['letsencrypt'], $b->pacData['adguardkey']);
 $old = "camouflage = true\n camouflage_realm = \"old\"\ncamouflage_secret = \"demo\"\n";
 $new = $b->ocservConf($old);
@@ -166,6 +256,70 @@ check('exit HTTPS setup prompt', str_contains(json_encode($b->buttons), 'exitHtt
 $b->pacData['letsencrypt'] = 'letsencrypt';
 $b->xray();
 check('owner Mini App', in_array($panel . 'exits', array_column(array_column(array_merge(...$b->buttons), 'web_app'), 'url'), true));
+$blocks = clone $b;
+$blocks->pacData['blocklist'] = ['blocked.example.org' => true];
+$blocks->xrayUpdateRules();
+$changes = $blocks->changes;
+$blocked = fn() => str_contains(json_encode($blocks->xr['routing']['rules']), 'blocked.example.org');
+$blocks->input['callback'] = '/deleteAll blocklist';
+$blocks->action();
+check('block list stays active until confirmed', $blocked() && $changes === $blocks->changes
+    && $blocks->buttons[0][0]['callback_data'] === '/deleteYes blocklist');
+$blocks->input['callback'] = $blocks->buttons[0][0]['callback_data'];
+$blocks->reject = true;
+$blocks->action();
+check('rejected clear keeps the old list and rules', $blocked() && !empty($blocks->pacData['blocklist'])
+    && $blocks->changes === $changes);
+$blocks->reject = false;
+$blocks->action();
+check('delete all removes Xray blocks immediately', !$blocked() && $blocks->changes === $changes + 1
+    && empty($blocks->pacData['blocklist']) && $blocks->buttons[0][0]['callback_data'] === '/include blocklist');
+$blocks->action();
+check('repeated clear skips restart', $blocks->changes === $changes + 1);
+
+$pages = clone $b;
+$pages->limit = 100;
+$pages->xr['inbounds'][0]['settings']['clients'] = array_map(fn($i) => [
+    'id' => $pages->uuid(), 'email' => "user$i",
+], range(1, 101));
+$pages->xray();
+check('large VLESS keyboard fits with navigation', count(array_merge(...$pages->buttons)) <= 100
+    && str_contains(json_encode($pages->buttons), 'xray 1'));
+$pages->input['callback'] = '/xray 1';
+$pages->action();
+check('last VLESS profile accessible', str_contains(json_encode($pages->buttons), 'user101 '));
+$pages->limit = 1;
+$pages->xr['inbounds'][0]['settings']['clients'] = array_map(fn($i) => [
+    'id' => $pages->uuid(), 'email' => "user$i", 'off' => $i === 4,
+], range(1, 4));
+$pages->xray();
+check('Vless counts active profiles only', in_array(['<<', '1/3', '>>'],
+    array_map(fn($row) => array_column($row, 'text'), $pages->buttons), true));
+$pages->xr['exitRules'] = array_fill_keys(array_map(fn($i) => "host$i.example.org", range(1, 21)), 'direct');
+$pages->exitRulesMenu(1);
+$navigation = $pages->buttons[count($pages->buttons) - 2];
+check('destination pages use ten rules and zero-based callbacks', array_column($navigation, 'text') === ['‹', '2/3', '›']
+    && array_column($navigation, 'callback_data') === ['/exRules 0', '/exRules 1', '/exRules 2']);
+$toggle = $pages->buttons[1][0]['callback_data'];
+$pages->input['callback'] = $toggle;
+$pages->action();
+check('tap disables the destination on its own page', isset($pages->xr['exitRulesOff']['host11.example.org'])
+    && str_starts_with($pages->buttons[1][0]['text'], '🔴 host11.example.org')
+    && $pages->buttons[count($pages->buttons) - 2] === $navigation);
+$changes = $pages->changes;
+$pages->action();
+check('repeated disable cannot reactivate a rule or open the editor', $pages->changes === $changes
+    && isset($pages->xr['exitRulesOff']['host11.example.org']) && $pages->buttons[count($pages->buttons) - 2] === $navigation);
+$pages->input['callback'] = $pages->buttons[1][0]['callback_data'];
+$pages->action();
+check('tap enables the same destination without losing its exit', !isset($pages->xr['exitRulesOff']['host11.example.org'])
+    && $pages->xr['exitRules']['host11.example.org'] === 'direct' && $pages->changes === $changes + 1
+    && str_starts_with($pages->buttons[1][0]['text'], '🟢 host11.example.org'));
+$pages->input['callback'] = '/ex r' . $pages->shortId('host11.example.org');
+$pages->action();
+check('editor returns to the same destination page', end($pages->buttons)[0]['callback_data'] === '/exRules 1');
+$pages->exitRulesMenu(99);
+check('last destination page has no next arrow', array_column($pages->buttons[count($pages->buttons) - 2], 'text') === ['‹', '3/3']);
 foreach ([[1, -1], [2, 2]] as [$from, $chat]) {
     $b->input['from'] = $from;
     $b->input['chat'] = $chat;
@@ -300,12 +454,32 @@ check('specific IPs and subnets precede larger networks', array_slice($b->sets, 
 $b->xr = $merged;
 $target = '/ex r' . $b->shortId('test.org');
 $click('/exRules');
-check('disabled destination is marked', str_contains(json_encode($b->buttons, JSON_UNESCAPED_UNICODE), '🔴 test.org'));
+check('address and exit are separate buttons for domains and subnets',
+    array_column($b->buttons[1], 'text') === ['🟢 example.org', '↗ de']
+    && array_column($b->buttons[2], 'text') === ['🟢 192.0.2.0/24', '→ direct']
+    && array_column($b->buttons[3], 'text') === ['🔴 test.org', '→ WARP']
+    && array_column($b->buttons[3], 'callback_data') === ["$target enable", $target]);
+$click($b->buttons[4][0]['callback_data']);
+check('disabled subnet keeps WARP but leaves Xray routing',
+    array_column($b->buttons[4], 'text') === ['🔴 2001:db8::/64', '→ WARP']
+    && !in_array(['2001:db8::/64'], array_column($b->xr['routing']['rules'], 'ip'), true));
+$click($b->buttons[4][0]['callback_data']);
+check('enabled subnet returns to Xray routing', $b->xr == $merged && $b->buttons[4][0]['text'] === '🟢 2001:db8::/64');
+$b->reject = true;
+$click($b->buttons[3][0]['callback_data']);
+check('failed write leaves the saved indicator in the list', $b->buttons[3][0]['text'] === '🔴 test.org' && $b->xr == $merged);
+$b->reject = false;
+$click($b->buttons[3][1]['callback_data']);
+$editor = array_column(array_merge(...$b->buttons), 'callback_data');
+check('exit opens the selector with delete and no second toggle', in_array("$target delete", $editor, true)
+    && in_array("$target node-de", $editor, true) && !array_intersect(["$target enable", "$target disable"], $editor)
+    && $b->xr == $merged);
 $click("$target direct");
-check('changing a disabled rule keeps it off', isset($b->xr['exitRulesOff']['test.org']) && $b->xr['exitRules']['test.org'] === 'direct');
-$click("$target enable");
-check('enable migrated rule', str_contains(json_encode($b->xr['routing']), 'domain:test.org'));
-$click("$target disable");
+check('changing a disabled rule keeps it off', isset($b->xr['exitRulesOff']['test.org']) && $b->xr['exitRules']['test.org'] === 'direct'
+    && array_column($b->buttons[3], 'text') === ['🔴 test.org', '→ direct']);
+$click($b->buttons[3][0]['callback_data']);
+check('enable migrated rule', $b->buttons[3][0]['text'] === '🟢 test.org' && str_contains(json_encode($b->xr['routing']), 'domain:test.org'));
+$click($b->buttons[3][0]['callback_data']);
 $click("$target delete");
 $b->xrayUpdateRules();
 check('deletion survives restart', !isset($b->xr['exitRules']['test.org']) && !isset($b->xr['exitRulesOff']['test.org']));

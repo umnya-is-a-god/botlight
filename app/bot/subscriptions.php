@@ -147,7 +147,7 @@ trait BotSubscription
         $this->templates($type);
     }
 
-    public function templates($type)
+    public function templates($type, int $page = 0)
     {
         $pac    = $this->getPacConf();
         $pac["{$type}templates"] = $this->getTemplates($type);
@@ -170,7 +170,7 @@ trait BotSubscription
             <code>~server_name~</code>
             <code>~ip~</code>
             TEXT;
-        $templates = $pac["{$type}templates"];
+        [$templates, $nav] = $this->menuPage($pac["{$type}templates"], $page, 22, "/templates $type");
 
         $data[] = [
             [
@@ -216,6 +216,9 @@ trait BotSubscription
                 ],
             ];
         }
+        if ($nav) {
+            $data[] = $nav;
+        }
 
         $data[] = [
             [
@@ -237,6 +240,11 @@ trait BotSubscription
      * the name.
      */
     public function choiceTemplate($type, $i, $tid)
+    {
+        return $this->withXrayLock(fn() => $this->applyTemplateChoice($type, $i, $tid));
+    }
+
+    private function applyTemplateChoice($type, $i, $tid)
     {
         $c = $this->getXray();
         if (!isset($c['inbounds'][0]['settings']['clients'][$i])) {
@@ -266,14 +274,14 @@ trait BotSubscription
         return substr(hash('sha256', $name), 0, 10);
     }
 
-    public function templateUser($type, $i)
+    public function templateUser($type, $i, int $page = 0)
     {
         $c         = $this->getXray();
         $pac       = $this->getPacConf();
         $pac["{$type}templates"] = $this->getTemplates($type);
         $text[]    = $this->i18n('Menu') . ' -> ' . $this->i18n('xray') . " -> {$c['inbounds'][0]['settings']['clients'][$i]['email']}\n";
-        $templates = $pac["{$type}templates"];
         $uid       = $this->xrUid($c['inbounds'][0]['settings']['clients'][$i] ?? []);
+        [$templates, $nav] = $this->menuPage($pac["{$type}templates"], $page, 94, "/templateUser $type $uid");
         $t         = $type == 'sing' ? 's' : 'c';
         $data[]    = [
             [
@@ -294,6 +302,9 @@ trait BotSubscription
                     'callback_data' => "/chT $t $uid " . $this->templateId((string) $k),
                 ],
             ];
+        }
+        if ($nav) {
+            $data[] = $nav;
         }
         $data[] = [
             [

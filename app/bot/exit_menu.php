@@ -2,6 +2,8 @@
 
 trait BotExitMenu
 {
+    private const EXIT_RULES_PER_PAGE = 10;
+
     private function defaultExitLabel(array $xr): string
     {
         $mode = $xr['exitDefault'] ?? 'direct';
@@ -13,8 +15,6 @@ trait BotExitMenu
         return match ($tag) {
             'direct' => $this->i18n('exit direct'),
             'warp' => 'WARP',
-            'enable' => $this->i18n('exit enable'),
-            'disable' => $this->i18n('exit disable'),
             'delete' => $this->i18n('delete'),
             default => isset($nodes[$tag]) ? '↗ ' . substr($tag, 5) : '⛔ ' . htmlspecialchars($tag),
         };
@@ -33,24 +33,26 @@ trait BotExitMenu
         $xr = $this->getXray();
         $nodes = $this->exitNodes($xr);
         $rules = $xr['exitRules'] ?? [];
-        $last = max(0, (int) ceil(count($rules) / 10) - 1);
+        $last = max(0, (int) ceil(count($rules) / self::EXIT_RULES_PER_PAGE) - 1);
         $page = min($last, max(0, $page));
         $rows = [[['text' => $this->i18n('add'), 'callback_data' => '/ex add']]];
-        foreach (array_slice($rules, $page * 10, 10, true) as $dest => $target) {
-            $rows[] = [[
-                'text' => (isset($xr['exitRulesOff'][$dest]) ? '🔴 ' : '') . "$dest → " . $this->exitLabel($target, $nodes),
-                'callback_data' => '/ex r' . $this->shortId($dest),
-            ]];
+        foreach (array_slice($rules, $page * self::EXIT_RULES_PER_PAGE, self::EXIT_RULES_PER_PAGE, true) as $dest => $target) {
+            $callback = '/ex r' . $this->shortId($dest);
+            $off = isset($xr['exitRulesOff'][$dest]);
+            $exit = $this->exitLabel($target, $nodes);
+            $rows[] = [
+                [
+                    'text' => $this->i18n($off ? 'off' : 'on') . " $dest",
+                    'callback_data' => $callback . ($off ? ' enable' : ' disable'),
+                ],
+                [
+                    'text' => in_array($target, ['direct', 'warp'], true) ? "→ $exit" : $exit,
+                    'callback_data' => $callback,
+                ],
+            ];
         }
-        $nav = [];
-        if ($page) {
-            $nav[] = ['text' => '‹', 'callback_data' => '/exRules ' . ($page - 1)];
-        }
-        if ($page < $last) {
-            $nav[] = ['text' => '›', 'callback_data' => '/exRules ' . ($page + 1)];
-        }
-        if ($nav) {
-            $rows[] = $nav;
+        if ($last > 0) {
+            $rows[] = $this->pageButtons('/exRules', $page, $last + 1, wrap: false);
         }
         $rows[] = [['text' => $this->i18n('back'), 'callback_data' => '/routes']];
         $this->exitPage($this->i18n('exit destinations') . ' · Strict' . "\n" . $this->i18n('exit priority'), $rows);
@@ -63,10 +65,18 @@ trait BotExitMenu
         if (!$this->mainAdminOnly()) {
             return;
         }
+        $select = fn() => $this->selectExit($scope, $choice);
+        $render = $choice === '' ? $select() : $this->withXrayLock($select);
+        $render();
+    }
+
+    private function selectExit(string $scope, string $choice): Closure
+    {
         $xr = $this->getXray();
         $nodes = $this->exitNodes($xr);
         $options = ['direct', 'warp', ...array_keys($nodes)];
         $current = '';
+        $page = 0;
         $back = '/exRules';
         $heading = $this->i18n('exit destinations');
         if ($scope === 'global') {
@@ -77,8 +87,7 @@ trait BotExitMenu
             $uid = substr($scope, 1);
             $i = $this->xrIndex($uid);
             if ($i === null) {
-                $this->xray();
-                return;
+                return fn() => $this->xray();
             }
             $client = $xr['inbounds'][0]['settings']['clients'][$i];
             $heading = $this->i18n('exit user') . ' · ' . htmlspecialchars($client['email']);
@@ -86,27 +95,39 @@ trait BotExitMenu
             array_unshift($options, 'inherit');
             $back = "/userXr $uid";
         } elseif ($scope[0] === 'r') {
-            foreach ($xr['exitRules'] ?? [] as $key => $value) {
+            foreach (array_keys($xr['exitRules'] ?? []) as $index => $key) {
                 if ($scope === 'r' . $this->shortId($key)) {
                     $dest = $key;
-                    $current = $value;
+                    $current = $xr['exitRules'][$dest];
+                    $page = intdiv($index, self::EXIT_RULES_PER_PAGE);
                     break;
                 }
             }
             if (!isset($dest)) {
-                $this->exitRulesMenu();
-                return;
+                return fn() => $this->exitRulesMenu();
+            }
+            if ($choice === 'enable' || $choice === 'disable') {
+                // A stale or repeated tap must not reverse the requested state.
+                $disable = $choice === 'disable';
+                if ($disable !== isset($xr['exitRulesOff'][$dest])) {
+                    if ($disable) {
+                        $xr['exitRulesOff'][$dest] = true;
+                    } else {
+                        unset($xr['exitRulesOff'][$dest]);
+                    }
+                    $this->restartXray($xr);
+                }
+                return fn() => $this->exitRulesMenu($page);
             }
             $heading = htmlspecialchars($dest);
-            $options[] = isset($xr['exitRulesOff'][$dest]) ? 'enable' : 'disable';
+            $back = "/exRules $page";
             $options[] = 'delete';
         } elseif ($scope !== 'add') {
-            return;
+            return fn() => null;
         }
         if ($choice !== '' && in_array($choice, $options, true)) {
             if ($scope === 'add') {
-                $this->prompt($this->i18n('exit enter'), 'example.org, 192.0.2.0/24', 'addExitRules', [$choice]);
-                return;
+                return fn() => $this->prompt($this->i18n('exit enter'), 'example.org, 192.0.2.0/24', 'addExitRules', [$choice]);
             }
             if ($scope === 'global') {
                 $xr['exitDefault'] = $choice;
@@ -116,10 +137,6 @@ trait BotExitMenu
             } elseif (isset($dest)) {
                 if ($choice === 'delete') {
                     unset($xr['exitRules'][$dest], $xr['exitRulesOff'][$dest]);
-                } elseif ($choice === 'enable') {
-                    unset($xr['exitRulesOff'][$dest]);
-                } elseif ($choice === 'disable') {
-                    $xr['exitRulesOff'][$dest] = true;
                 } else {
                     $xr['exitRules'][$dest] = $choice;
                 }
@@ -128,13 +145,9 @@ trait BotExitMenu
                 $this->restartXray($xr);
             }
             if (isset($i)) {
-                $this->userXr($i);
-            } elseif ($scope === 'global') {
-                $this->routes();
-            } else {
-                $this->exitRulesMenu();
+                return fn() => $this->userXr($i);
             }
-            return;
+            return $scope === 'global' ? fn() => $this->routes() : fn() => $this->exitRulesMenu($page);
         }
         $rows = [];
         foreach ($options as $tag) {
@@ -147,7 +160,7 @@ trait BotExitMenu
             ]];
         }
         $rows[] = [['text' => $this->i18n('back'), 'callback_data' => $back]];
-        $this->exitPage("$heading · Strict\n" . $this->i18n('exit priority') . "\n" . $this->i18n('exit local'), $rows);
+        return fn() => $this->exitPage("$heading · Strict\n" . $this->i18n('exit priority') . "\n" . $this->i18n('exit local'), $rows);
     }
 
     public function addExitRules(string $message, string $choice): void
@@ -155,23 +168,27 @@ trait BotExitMenu
         if (!$this->mainAdminOnly()) {
             return;
         }
+        $page = $this->withXrayLock(fn() => $this->appendExitRules($message, $choice));
+        $this->exitRulesMenu($page);
+    }
+
+    private function appendExitRules(string $message, string $choice): int
+    {
         $xr = $this->getXray();
         if (!in_array($choice, ['direct', 'warp'], true) && !isset($this->exitNodes($xr)[$choice])) {
-            $this->exitRulesMenu();
-            return;
+            return 0;
         }
         $rules = $xr['exitRules'] ?? [];
         foreach (explode(',', $message) as $raw) {
             $dest = $this->exitDestination($raw);
             if ($dest === '' || isset($rules[$dest])) {
                 $this->send($this->input['chat'], $this->i18n('exit invalid'));
-                $this->exitRulesMenu();
-                return;
+                return 0;
             }
             $rules[$dest] = $choice;
         }
         $xr['exitRules'] = $rules;
         $this->restartXray($xr);
-        $this->exitRulesMenu((int) floor((count($rules) - 1) / 10));
+        return intdiv(count($rules) - 1, self::EXIT_RULES_PER_PAGE);
     }
 }

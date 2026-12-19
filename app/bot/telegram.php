@@ -4,6 +4,7 @@
 trait BotTelegram
 {
     private int $pollDelay = 0;
+    private bool $callbackAnswered = false;
 
     // Skip commands queued before startup. Do not lose the next live update.
     public function cleanQueue(): ?int
@@ -47,13 +48,15 @@ trait BotTelegram
     {
         $r = $this->send(
             $this->input['chat'],
-            "@{$this->input['username']} " . $text,
+            (empty($this->input['username']) ? '' : "@{$this->input['username']} ") . $text,
             $this->input['message_id'],
             reply: $placeholder,
         );
+        if (empty($r['result']['message_id'])) {
+            return;
+        }
         $_SESSION['reply'][$r['result']['message_id']] = [
             'start_message'  => $this->input['message_id'],
-            'start_callback' => $this->input['callback_id'],
             'callback'       => $callback,
             'args'           => $args,
         ];
@@ -65,9 +68,10 @@ trait BotTelegram
             $this->delete($this->input['chat'], $this->input['reply']);
             $this->delete($this->input['chat'], $this->input['message_id']);
             $callback = $_SESSION['reply'][$this->input['reply']]['callback'];
-            $this->input['message_id'] = $this->input['callback_id'] = $_SESSION['reply'][$this->input['reply']]['start_message'];
+            // The button was acknowledged when we sent the prompt. This
+            // update is a message and has no callback query of its own.
+            $this->input['message_id'] = $_SESSION['reply'][$this->input['reply']]['start_message'];
             $this->{$callback}($this->input['message'], ...$_SESSION['reply'][$this->input['reply']]['args']);
-            $this->answer($_SESSION['reply'][$this->input['reply']]['start_message']);
             unset($_SESSION['reply'][$this->input['reply']]);
         }
     }
@@ -373,6 +377,13 @@ trait BotTelegram
 
     public function answer($callback_id, $textNotify = false, $notify = false)
     {
+        if (!$callback_id) {
+            if ($textNotify && !empty($this->input['chat'])) {
+                return $this->send($this->input['chat'], htmlspecialchars($textNotify));
+            }
+            return;
+        }
+        $this->callbackAnswered = true;
         return $this->request('answerCallbackQuery', [
             'callback_query_id' => $callback_id,
             'show_alert'        => $notify,

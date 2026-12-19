@@ -32,13 +32,10 @@ trait BotDomain
             $this->send($this->input['chat'], 'send an .html file');
             return $this->menu('config');
         }
-        $r = $this->request('getFile', ['file_id' => $this->input['file_id']]);
-        if (($r['result']['file_size'] ?? 0) > 1048576) {
-            $this->send($this->input['chat'], 'the page is over 1 MB');
-            return $this->menu('config');
-        }
-        $f = file_get_contents($this->file . $r['result']['file_path']);
-        if (!empty($f)) {
+        $f = $this->downloadInput(1048576);
+        if ($f === '') {
+            $this->send($this->input['chat'], 'send a non-empty .html file');
+        } elseif ($f !== null) {
             bot_write(BOT_DATA . '/www/override.html', $f, 0644);
         }
         $this->menu('config');
@@ -164,12 +161,10 @@ trait BotDomain
                 $this->answer($this->input['callback_id'], 'certbot started: a message follows when it ends', true);
                 return $this->menu('config');
             case 'self':
-                $r = $this->request('getFile', ['file_id' => $this->input['file_id']]);
-                if (($r['result']['file_size'] ?? 0) > 1048576) {
-                    $this->send($this->input['chat'], 'the file is over 1 MB');
+                $bundle = $this->downloadInput(1048576);
+                if ($bundle === null) {
                     return $this->menu('config');
                 }
-                $bundle = (string) @file_get_contents($this->file . ($r['result']['file_path'] ?? ''));
                 [$key, $chain, $err] = $this->parseCertBundle($bundle, (string) ($conf['domain'] ?? ''));
                 if ($err !== '') {
                     $this->send($this->input['chat'], htmlspecialchars($err));
@@ -203,10 +198,28 @@ trait BotDomain
      * $chat (the main admin by default). $force: a new certificate even if
      * the current one is not due.
      */
-    public function certTask(bool $force = false, int $chat = 0)
+    public function certTask(bool $force = false, int $chat = 0, bool $newName = false)
     {
         $chat = $chat ?: (int) ($this->input['chat'] ?? 0);
-        exec('cd /app && nohup php task.php cert ' . ($force ? 'force' : 'due') . ' ' . (int) $chat . ' > /dev/null 2>&1 &');
+        $mode = $force ? 'force' : ($newName ? 'name' : 'due');
+        exec("cd /app && nohup php task.php cert $mode $chat > /dev/null 2>&1 &");
+    }
+
+    // Only the worker holding the certbot lock owns a progress message.
+    public function runCertTask(string $mode, int $chat): void
+    {
+        $notice = 0;
+        if ($mode === 'name' && $chat) {
+            $sent = $this->send($chat, $this->i18n('certificate for new name'), disable_notification: true);
+            $notice = (int) ($sent['result']['message_id'] ?? 0);
+        }
+        try {
+            $this->renewCert($mode === 'force', $chat);
+        } finally {
+            if ($notice > 0) {
+                $this->delete($chat, $notice);
+            }
+        }
     }
 
     /**
@@ -436,7 +449,7 @@ trait BotDomain
     public function applyUpstream(string $t)
     {
         if ($this->applyConfig(BOT_DATA . '/up/upstream.conf', $t, 'up', 'nginx -t -q -c %s')) {
-            $this->ssh(self::NGINX_UP . ' -s reload 2>&1', 'up');
+            $this->reloadNginx('up');
         }
     }
 
@@ -489,9 +502,21 @@ trait BotDomain
     public function cloakNginx($reload = true)
     {
         $this->writeAdguardInclude($reload);
+        if (!$reload) {
+            // prepare() runs before nginx and Xray. service.php validates
+            // and activates the generated config once their SSH is ready.
+            bot_write(BOT_DATA . '/ng/nginx.conf.pending', $this->nginxConf());
+            return '';
+        }
         if (!$this->applyConfig(BOT_DATA . '/ng/nginx.conf', $this->nginxConf(), 'ng', 'nginx -t -q -c %s')) {
             return '';
         }
+        $this->withXrayLock(fn() => $this->syncXrayPath());
+        return $this->reloadNginx('ng');
+    }
+
+    private function syncXrayPath(): void
+    {
         $h       = $this->getHashBot();
         $x       = $this->getXray();
         $changed = false;
@@ -502,9 +527,10 @@ trait BotDomain
             }
         }
         if ($changed) {
-            $this->restartXray($x, !$reload);
+            if (!$this->restartXray($x) && $this->restoring) {
+                throw new RuntimeException('Xray path rejected');
+            }
         }
-        return $reload ? $this->ssh(self::NGINX_NG . ' -s reload', 'ng') : '';
     }
 
     public function expireCert()

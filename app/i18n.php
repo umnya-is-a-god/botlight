@@ -1,6 +1,10 @@
 <?php
 
 $i = [
+    'config pending' => ['en' => 'Awaiting validation. The active configuration is unchanged.', 'ru' => 'Ожидает проверки. Активная конфигурация не изменена.'],
+    'restore rejected' => ['en' => 'Backup validation failed. Nothing changed. Check the services and certificates.', 'ru' => 'Проверка резервной копии не пройдена. Ничего не изменено. Проверьте службы и сертификаты.'],
+    'restore reverted' => ['en' => 'Import failed. Previous settings restored.', 'ru' => 'Импорт прерван. Прежние настройки восстановлены.'],
+    'restore incomplete' => ['en' => 'Import failed. Rollback incomplete. Check server logs.', 'ru' => 'Импорт прерван. Откат не завершён. Проверьте журналы сервера.'],
     'warp power failed' => ['en' => 'Could not change WARP state', 'ru' => 'Не удалось переключить WARP'],
     'warp disabled' => ['en' => 'WARP is disabled. Its routes are blocked.', 'ru' => 'WARP выключен. Трафик через него заблокирован.'],
     'warp starting' => ['en' => 'Starting WARP…', 'ru' => 'Запуск WARP…'],
@@ -41,8 +45,6 @@ $i = [
     'pac reset' => ['en' => 'Reset', 'ru' => 'Сбросить'],
     'exit user' => ['en' => 'Server exit', 'ru' => 'Выход с сервера'],
     'exit default' => ['en' => 'Default', 'ru' => 'Общий'],
-    'exit enable' => ['en' => 'Enable rule', 'ru' => 'Включить правило'],
-    'exit disable' => ['en' => 'Disable rule', 'ru' => 'Выключить правило'],
     'exit direct' => ['en' => 'direct', 'ru' => 'напрямую'],
     'reset failed' => ['en' => 'Xray reset not confirmed. Saved totals kept.', 'ru' => 'Xray не подтвердил сброс. Сохранённые итоги оставлены.'],
     'cdn'                  => [
@@ -76,6 +78,18 @@ $i = [
     'allowed clients'      => [
         'en' => 'allowed clients',
         'ru' => 'разрешённые клиенты',
+    ],
+    'adguard allowed list' => ['en' => 'Allowed networks and clients', 'ru' => 'Разрешённые сети и клиенты'],
+    'adguard unknown client' => ['en' => 'Unknown client', 'ru' => 'Неизвестный клиент'],
+    'without ClientID' => ['en' => 'Without ClientID', 'ru' => 'Без ClientID'],
+    'with ClientID' => ['en' => 'With ClientID', 'ru' => 'С ClientID'],
+    'certificate for new name' => [
+        'en' => 'Checking the certificate for the new subdomain…',
+        'ru' => 'Проверяю сертификат для нового поддомена…',
+    ],
+    'adguard client required' => [
+        'en' => 'Outside the allowed networks, use an allowed ClientID.',
+        'ru' => 'Вне разрешённых сетей нужен ClientID из списка разрешённых.',
     ],
     'new subscription link' => [
         'en' => 'new subscription link',
@@ -201,6 +215,30 @@ $i = [
         'en' => 'logs',
         'ru' => 'логи',
     ],
+    'log rotation' => [
+        'en' => 'daily or over 50 MiB, up to 7 rotated copies',
+        'ru' => 'ежедневно или свыше 50 МиБ, до 7 архивных копий',
+    ],
+    'empty log' => [
+        'en' => 'The log is empty',
+        'ru' => 'Журнал пуст',
+    ],
+    'log lines cleared' => [
+        'en' => 'Log lines cleared',
+        'ru' => 'Очищено строк',
+    ],
+    'dns check failed' => [
+        'en' => 'DNS check failed. No response received.',
+        'ru' => 'Проверка DNS не удалась. Ответ не получен.',
+    ],
+    'dnstt key unavailable' => [
+        'en' => 'The DNSTT public key is unavailable. Check the DNSTT container.',
+        'ru' => 'Публичный ключ DNSTT недоступен. Проверьте контейнер DNSTT.',
+    ],
+    'profile disabled' => [
+        'en' => 'Profile disabled. Links will work when you enable it.',
+        'ru' => 'Профиль выключен. Ссылки заработают после включения.',
+    ],
     'xray'  => [
         'en' => 'Vless',
         'ru' => 'Vless',
@@ -268,6 +306,10 @@ $i = [
     'manage updates'  => [
         'en' => 'manage updates',
         'ru' => 'обновления',
+    ],
+    'sing-box new series' => [
+        'en' => "🆕 New sing-box series %s.x\nStable release %s is available. You have %s installed.\nSwitching to a new series requires a manual change to the PHP image build.",
+        'ru' => "🆕 Новая серия sing-box %s.x\nВышел стабильный релиз %s. Установлена версия %s.\nДля перехода нужно вручную изменить серию в настройках сборки образа PHP.",
     ],
     'images available' => [
         'en' => 'New versions on GitHub',
@@ -538,9 +580,30 @@ DNS-over-HTTPS с IP:
         'ru' => 'список через запятую, например <code>example.com, 1.2.3.4</code>',
     ],
     'prompt bridge'  => [
-        'en' => 'IP of the bridge (mirror) server, "-" removes it',
-        'ru' => 'IP сервера-моста (зеркала); "-" — убрать',
+        'en' => 'Enter the outgoing IP of the mirror as seen by this server. Send "-" to remove it.',
+        'ru' => 'Введите исходящий IP моста, который видит основной сервер. Для удаления отправьте «-».',
     ],
+    'mirror route' => [
+        'en' => 'Client → mirror (IPv4) → this server (IPv4 or IPv6)',
+        'ru' => 'Клиент → мост (IPv4) → этот сервер (IPv4 или IPv6)',
+    ],
+    'mirror setup' => [
+        'en' => 'Download the script and run it on the mirror. Download it again and rerun it after a port or OpenConnect change.',
+        'ru' => 'Скачайте скрипт и запустите на мосту. При смене портов или включении и отключении OpenConnect скачайте и запустите скрипт заново.',
+    ],
+    'mirror ipv6' => ['en' => 'use the main server’s IPv6 address', 'ru' => 'подставьте IPv6 основного сервера'],
+    'mirror remove' => ['en' => 'remove forwarding', 'ru' => 'убрать переадресацию'],
+    'mirror dns' => [
+        'en' => 'Point the domain and relevant subdomains to the mirror’s IPv4 address. Use DNS only in Cloudflare. Restore DNS before removing the mirror.',
+        'ru' => 'Направьте домен и нужные поддомены на IPv4 моста. В Cloudflare выберите DNS only. Перед удалением моста верните прежние DNS-записи.',
+    ],
+    'mirror effect' => [
+        'en' => 'Set the outgoing bridge IP below. This disables the VLESS IP limit and adds the bridge to the ignorelist. The indicator shows the saved setting.',
+        'ru' => 'Укажите исходящий IP моста. Бот отключит лимит IP в VLESS и добавит адрес в исключения. Индикатор показывает, задан ли IP.',
+    ],
+    'mirror invalid ip' => ['en' => 'Invalid IP address', 'ru' => 'Неверный IP-адрес'],
+    'mirror missing ip' => ['en' => 'Check the server IP in .env', 'ru' => 'Проверьте IP сервера в .env'],
+    'mirror unavailable' => ['en' => 'Could not send socat.sh', 'ru' => 'Не удалось отправить socat.sh'],
     'bridge IP'  => [
         'en' => 'bridge IP',
         'ru' => 'IP моста',

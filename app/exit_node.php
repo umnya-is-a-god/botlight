@@ -34,7 +34,7 @@ try {
             echo $item['name'], ' ', $item['protocol'], PHP_EOL;
         }
     } else {
-        echo "OK\n";
+        echo "Saved. Xray ", $result['xray'], PHP_EOL;
     }
 } catch (Throwable $e) {
     fwrite(STDERR, "Failed to apply exit configuration. Check Xray on this server.\n");

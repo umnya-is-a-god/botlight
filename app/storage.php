@@ -8,7 +8,10 @@
  * php, the cron loop in service) do not mix their changes.
  */
 
-const BOT_DATA = '/data';
+// CLI regression tests set their own private temporary directory.
+if (!defined('BOT_DATA')) {
+    define('BOT_DATA', '/data');
+}
 
 // groups of the web pools (dockerfile/php.dockerfile): botweb serves the
 // public endpoints (subscriptions), botadmin the Mini App and is also in
@@ -72,6 +75,62 @@ function bot_try_lock(string $path, callable $fn): bool
     }
 }
 
+// A restore can affect templates, secrets and derived files as well as
+// the named configs. Remember their original contents on first write in
+// this PHP process only. No plaintext backup is written to a staging dir.
+final class RestoreJournal
+{
+    private static ?self $current = null;
+    private array $files = [];
+
+    public function begin(): void
+    {
+        if (self::$current !== null) {
+            throw new LogicException('Restore already in progress');
+        }
+        self::$current = $this;
+    }
+
+    public function end(): void
+    {
+        self::$current = null;
+    }
+
+    public static function remember(string $path): void
+    {
+        $journal = self::$current;
+        if ($journal === null || array_key_exists($path, $journal->files)
+            || str_ends_with($path, '.new') || str_ends_with($path, '.test')) {
+            return;
+        }
+        clearstatcache(true, $path);
+        if (is_link($path)) {
+            throw new RuntimeException("Cannot restore through symlink $path");
+        }
+        $journal->files[$path] = is_file($path)
+            ? [bot_read($path), fileperms($path) & 0777, filegroup($path)]
+            : null;
+    }
+
+    public function rollback(): bool
+    {
+        $ok = true;
+        foreach (array_reverse($this->files, true) as $path => $original) {
+            try {
+                if ($original !== null) {
+                    bot_write($path, ...$original);
+                } elseif (is_file($path) && !unlink($path)) {
+                    $ok = false;
+                }
+            } catch (Throwable $e) {
+                error_log("Rollback failed for $path");
+                $ok = false;
+            }
+        }
+        return $ok;
+    }
+}
+
 /**
  * Replaces $path with $data: written to a temporary file in the same
  * folder, flushed to disk, then renamed over $path. $gid: group of the
@@ -80,6 +139,7 @@ function bot_try_lock(string $path, callable $fn): bool
 function bot_write(string $path, string $data, int $mode = 0600, ?int $gid = null, bool $lock = true): void
 {
     $write = function () use ($path, $data, $mode, $gid) {
+        RestoreJournal::remember($path);
         $tmp = dirname($path) . '/.' . basename($path) . '.' . bin2hex(random_bytes(6)) . '.tmp';
         $f   = @fopen($tmp, 'x');
         if ($f === false) {

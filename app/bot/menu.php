@@ -11,7 +11,33 @@ trait BotMenu
         $this->menu('config');
     }
 
+    // Callbacks use zero-based pages. Only the displayed number starts at one.
+    private function pageButtons(string $command, int $page, int $total, string $suffix = '', bool $wrap = true): array
+    {
+        $buttons = [];
+        if ($wrap || $page > 0) {
+            $prev = $page > 0 ? $page - 1 : $total - 1;
+            $buttons[] = ['text' => $wrap ? '<<' : '‹', 'callback_data' => "$command $prev$suffix"];
+        }
+        $buttons[] = ['text' => ($page + 1) . "/$total", 'callback_data' => "$command $page$suffix"];
+        if ($wrap || $page < $total - 1) {
+            $next = $page < $total - 1 ? $page + 1 : 0;
+            $buttons[] = ['text' => $wrap ? '>>' : '›', 'callback_data' => "$command $next$suffix"];
+        }
+        return $buttons;
+    }
 
+    // Keep short menus unchanged. Only page lists that could overflow
+    // Telegram's keyboard limit, preserving template names as keys.
+    private function menuPage(array $items, int $page, int $size, string $command): array
+    {
+        $pages = (int) ceil(count($items) / $size);
+        $page = max(0, min($page, $pages - 1));
+        return [
+            array_slice($items, $page * $size, $size, true),
+            $pages > 1 ? $this->pageButtons($command, $page, $pages) : [],
+        ];
+    }
 
     public function enterPage()
     {
@@ -101,6 +127,9 @@ trait BotMenu
 
     public function menu($type = false, $arg = false, $return = false)
     {
+        if ($type === 'pac') {
+            return $this->pacMenu((int) $arg);
+        }
         $conf   = $this->getPacConf();
         $domain = ($conf['domain'] ?? null) ?: $this->ip;
         $hash   = $this->getHashBot();
@@ -223,11 +252,10 @@ trait BotMenu
                     ],
                 )
             ],
-            'pac'          => $type == 'pac'     ? $this->pacMenu((int) $arg)              : false,
-            'adguard'      => $type == 'adguard' ? $this->adguardMenu()                    : false,
+            'adguard'      => $type == 'adguard' ? $this->adguardMenu((int) $arg)          : false,
             'config'       => $type == 'config'  ? $this->configMenu()                     : false,
             'lang'         => $type == 'lang'    ? $this->menuLang()                       : false,
-            'oc'           => $type == 'oc'      ? $this->ocMenu()                         : false,
+            'oc'           => $type == 'oc'      ? $this->ocMenu(page: (int) $arg)         : false,
             'mirror'       => $type == 'mirror'  ? $this->mirrorMenu()                     : false,
             'update'       => $type == 'update'  ? $this->updatebot()                      : false,
         ];
@@ -252,7 +280,7 @@ trait BotMenu
             return [$text, $data];
         }
 
-        if (!empty($this->input['callback_id'])) {
+        if (!empty($this->input['callback_id']) || !empty($this->input['reply'])) {
             $this->update(
                 $this->input['chat'],
                 $this->input['message_id'],
@@ -274,16 +302,20 @@ trait BotMenu
         $ports  = $this->mirrorPorts();
         $bridge = $this->getPacConf()['bridge'] ?? '';
         $text[] = $this->i18n('Menu') . ' -> ' . $this->i18n('Mirror');
-        $text[] = "<pre>client -> mirror (another server) -> this server</pre>";
-        $text[] = 'The mirror forwards this server\'s open ports: tcp ' . implode(' ', $ports['tcp']) . ', udp ' . implode(' ', $ports['udp']) . '. Download the script and run it on the mirror (again after opening or closing a port in Settings -> Ports):';
-        $text[] = '<code>sudo bash socat.sh</code> — to this server over IPv4';
-        $text[] = '<code>sudo bash socat.sh IPv6</code> — over IPv6 (this server\'s IPv6 address)';
-        $text[] = '<code>sudo bash socat.sh remove</code> — remove';
+        $text[] = $this->i18n('mirror route');
+        $text[] = 'TCP · ' . implode(', ', $ports['tcp']);
+        if ($ports['udp']) {
+            $text[] = 'UDP · ' . implode(', ', $ports['udp']);
+        }
+        $text[] = $this->i18n('mirror setup');
+        $text[] = '<code>sudo bash socat.sh</code>';
+        $text[] = '<code>sudo bash socat.sh IPv6</code> — ' . $this->i18n('mirror ipv6');
+        $text[] = '<code>sudo bash socat.sh remove</code> — ' . $this->i18n('mirror remove');
         $text[] = '';
-        $text[] = '• Point the domain (and the OpenConnect subdomain) to the mirror: links, subscriptions and certificates keep working through it. Cloudflare: DNS only (grey cloud).';
-        $text[] = '• Set the bridge IP below: the IP limit is turned off (all clients come from that IP) and the IP is added to the ignorelist, so the IP analysis does not block the mirror.';
+        $text[] = $this->i18n('mirror dns');
+        $text[] = $this->i18n('mirror effect');
         $text[] = '';
-        $text[] = 'bridge IP: ' . ($bridge !== '' ? "<code>$bridge</code>" : 'not set');
+        $text[] = $this->i18n('bridge IP') . ' · ' . ($bridge !== '' ? '<code>' . htmlspecialchars($bridge) . '</code>' : $this->i18n('off'));
         $data[] = [
             [
                 'text'          => $this->i18n('download'),
@@ -319,30 +351,53 @@ trait BotMenu
     public function setBridge($text)
     {
         $ip  = trim((string) $text);
-        $pac = $this->getPacConf();
-        $old = $pac['bridge'] ?? '';
         if ($ip !== '-' && !filter_var($ip, FILTER_VALIDATE_IP)) {
-            $this->send($this->input['chat'], 'wrong IP');
+            $this->send($this->input['chat'], $this->i18n('mirror invalid ip'));
             return $this->menu('mirror');
         }
-        $white = array_values(array_filter($pac['white'] ?? [], fn($v) => $v !== $old));
+        $this->withXrayLock(fn() => bot_lock($this->pac, fn() => $this->applyBridge($ip)));
+        $this->menu('mirror');
+    }
+
+    private function applyBridge(string $ip): void
+    {
+        $before = $pac = $this->getPacConf();
+        $old = $pac['bridge'] ?? '';
+        $white = $pac['white'] ?? [];
+        if ($old !== '' && empty($pac['bridge_white_manual'])) {
+            $white = array_diff($white, [$old]);
+        }
+        unset($pac['bridge_white_manual']);
         if ($ip === '-') {
             unset($pac['bridge']);
         } else {
+            // Removing a bridge must preserve an independently allowed IP.
+            if (in_array($ip, $white, true)) {
+                $pac['bridge_white_manual'] = true;
+            }
             $pac['bridge'] = $ip;
             $white[]       = $ip;
-            $restart       = !empty($pac['ip_limit']);
             unset($pac['ip_limit'], $pac['ip_count']);
         }
         $pac['white'] = array_values(array_unique($white));
         $this->setPacConf($pac);
-        $this->syncDeny();
-        if (!empty($restart)) {
-            // the access log goes off with the limit
-            $this->restartXray($this->getXray());
-            @file_put_contents('/logs/xray', '');
+        if ($ip !== '-' && !empty($before['ip_limit'])) {
+            // Xray reads ip_limit when building its config. Restore the old
+            // settings if it rejects the change, before touching nginx.
+            $applied = false;
+            try {
+                $applied = $this->restartXray($this->getXray());
+            } finally {
+                if (!$applied) {
+                    $this->setPacConf($before);
+                }
+            }
+            if (!$applied) {
+                return;
+            }
+            $this->clearIpLimitLog();
         }
-        $this->menu('mirror');
+        $this->syncDeny();
     }
 
     // ports the server publishes (docker-compose.yml and the port switches)
@@ -350,7 +405,7 @@ trait BotMenu
     {
         $p   = $this->getPorts();
         $tcp = ['80', '443'];
-        $udp = ['443'];
+        $udp = $this->ocDisabled() ? [] : ['443'];
         if (!empty($p['ad']['enable'])) {
             $tcp[] = $p['ad']['port'];
         }
@@ -362,17 +417,23 @@ trait BotMenu
 
     public function getMirror()
     {
-        // socat targets an IPv4 address here
-        if (!filter_var($this->ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
-            return $this->answer($this->input['callback_id'], 'the server IPv4 address is not known (IP in .env)', true);
+        if (!filter_var($this->ip, FILTER_VALIDATE_IP)) {
+            return $this->answer($this->input['callback_id'], $this->i18n('mirror missing ip'), true);
+        }
+        $template = @file_get_contents(dirname(__DIR__, 2) . '/mirror/start_socat.sh');
+        if (!$template) {
+            return $this->answer($this->input['callback_id'], $this->i18n('mirror unavailable'), true);
         }
         $ports = $this->mirrorPorts();
         $t     = str_replace(
             ['~ip~', '~tcp~', '~udp~'],
             [$this->ip, implode(' ', $ports['tcp']), implode(' ', $ports['udp'])],
-            file_get_contents('/mirror/start_socat.sh')
+            $template
         );
-        $this->sendFile($this->input['from'], new CURLStringFile($t, 'socat.sh', 'application/x-sh'));
+        $r = $this->sendFile($this->input['from'], new CURLStringFile($t, 'socat.sh', 'application/x-sh'));
+        if (empty($r['ok'])) {
+            $this->answer($this->input['callback_id'], $this->i18n('mirror unavailable'), true);
+        }
     }
 
     public function menuLang()

@@ -1,7 +1,6 @@
 #!/bin/sh
 ssh-keygen -A
-# sshd: the bot's commands; started again if it stops
-sh /scripts/supervise.sh sshd "" 0 /usr/sbin/sshd -f /system/sshd_config -D -e "$@" &
+rm -f /run/xray.pid /run/xray.restart /run/xray.ready
 
 # Egress filter: Xray clients must not reach the server's internal networks
 # or the host. Xray's routing already blocks private destination IPs; this
@@ -31,14 +30,12 @@ fw() {
 }
 if fw; then
     rm -f /tmp/fw_failed
+    touch /run/xray.ready || exit 1
 else
     touch /tmp/fw_failed
     echo "xray: firewall rules failed, xray is not started" >&2
 fi
 
-uuid=$(jq -r '.inbounds[0].settings.clients[0].id // empty' /xray/xray.json)
-if [ -n "$uuid" ] && [ ! -e /tmp/fw_failed ]; then
-    # its errors into the log (rotated with the others)
-    xray run -config /xray/xray.json >> /logs/xray_error 2>&1 &
-fi
-tail -f /dev/null
+# Only the supervisor starts Xray, including after a change by the bot.
+sh /scripts/supervise.sh sshd "" 0 /usr/sbin/sshd -f /system/sshd_config -D -e "$@" &
+exec sh /scripts/xray_service.sh supervise

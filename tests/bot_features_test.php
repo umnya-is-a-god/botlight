@@ -101,4 +101,61 @@ check('retry_after', $b->retryDelay(['error_code' => 429, 'parameters' => ['retr
 $b->calls = [];
 $b->retryDelay(['error_code' => 409, 'description' => 'Conflict: webhook active']);
 check('webhook conflict', $b->calls === ['deleteWebhook']);
+
+require __DIR__ . '/../app/i18n.php';
+$cert = new class('', $i) extends FeatureBot {
+    public string $outcome = 'unchanged';
+    public function setPacConf(array $conf) { $this->pacData = $conf; }
+    public function adguardSync() {}
+    public function chocdomain($domain) {}
+    public function setUpstreamDomainOcserv($domain) {}
+    public function menu($type = false, $arg = false, $return = false) {}
+    public function certTask(bool $force = false, int $chat = 0, bool $newName = false)
+    {
+        $this->calls[] = ['schedule', $force, $newName];
+    }
+    public function request($method, $data, $json_header = 0)
+    {
+        $this->calls[] = [$method, $data['chat_id'], $data['message_id'] ?? $data['text']];
+        return ['ok' => true, 'result' => ['message_id' => 100 + count($this->calls)]];
+    }
+    public function renewCert(bool $force, int $chat = 0): bool
+    {
+        $this->calls[] = ['renew', $chat, $force];
+        if ($this->outcome === 'throw') {
+            throw new RuntimeException('certbot');
+        }
+        if ($this->outcome !== 'unchanged') {
+            $this->send($chat, $this->outcome);
+        }
+        return $this->outcome !== 'failed';
+    }
+};
+$cert->input = ['chat' => 7];
+$cert->pacData['letsencrypt'] = 'letsencrypt';
+$cert->setAdKey('phone');
+$cert->chOcSubdomain('vpn');
+$cert->setAdKey('-');
+check('only new names schedule a certificate notice', $cert->calls === array_fill(0, 2, ['schedule', false, true]));
+foreach (['installed', 'failed', 'unchanged', 'throw'] as $outcome) {
+    $cert->calls = [];
+    $cert->outcome = $outcome;
+    $threw = false;
+    try {
+        $cert->runCertTask('name', 7);
+    } catch (RuntimeException $e) {
+        $threw = $e->getMessage() === 'certbot';
+    }
+    $expected = [['sendMessage', 7, $cert->i18n('certificate for new name')], ['renew', 7, false]];
+    if (in_array($outcome, ['installed', 'failed'], true)) {
+        $expected[] = ['sendMessage', 7, $outcome];
+    }
+    $expected[] = ['deleteMessage', 7, 101];
+    check("certificate $outcome: delete only the temporary notice", $cert->calls === $expected && $threw === ($outcome === 'throw'));
+}
+$cert->calls = [];
+$cert->outcome = 'unchanged';
+$cert->runCertTask('due', 0);
+$cert->runCertTask('force', 7);
+check('normal and forced renewals unchanged', $cert->calls === [['renew', 0, false], ['renew', 7, true]]);
 done();

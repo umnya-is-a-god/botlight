@@ -92,6 +92,7 @@ trait BotBackup
     {
         $f = BOT_DATA . '/secrets/backup_key.json';
         if ($pass === null) {
+            RestoreJournal::remember($f);
             @unlink($f);
             return;
         }
@@ -359,8 +360,157 @@ trait BotBackup
         }
     }
 
-    // Only called after backupProblems(), from the bot and the CLI.
+    private array $restoreServices = [];
+
+    // Keep local node credentials even when importing a backup from another VPS.
+    private function restoredXray(array $json): array
+    {
+        $current = $this->getXray();
+        $xr = !empty($json['xray']) ? $json['xray'] : $current;
+        $xr['outbounds'] = array_values($this->exitNodes($current));
+        return $xr;
+    }
+
+    // Test the user-supplied configs before changing any active file.
+    // Tests run again on commit, including the generated nginx configs.
+    protected function checkRestore(array $json): void
+    {
+        if (!empty($json['xray']) || isset($json['pac']['warplist']) || isset($json['pac']['warp_mode'])) {
+            $xr = $this->xrayNormalize($this->restoredXray($json), $json['pac']);
+            $this->applyConfig(BOT_DATA . '/xray/xray.json', json_encode($xr, JSON_THROW_ON_ERROR), 'xr', self::XRAY_TEST, checkOnly: true);
+        }
+        $certs = [];
+        try {
+            if (!empty($json['ssl'])) {
+                $ssl = $json['ssl'];
+                if (!@openssl_x509_check_private_key($ssl['public'], $ssl['private'])) {
+                    throw new RuntimeException('Invalid certificate or key');
+                }
+                foreach (['private', 'public'] as $name) {
+                    $path = "/certs/cert_$name";
+                    $certs[$path] = "$path.new";
+                    bot_write("$path.new", $ssl[$name]);
+                }
+            }
+            if (!empty($json['ad'])) {
+                $yaml = yaml_emit($json['ad']);
+                if (!is_string($yaml) || $yaml === '') {
+                    throw new RuntimeException('Invalid AdGuard configuration');
+                }
+                $this->applyConfig($this->adguard, strtr($yaml, $certs), 'ad', self::AD_TEST, checkOnly: true);
+            }
+            if (!empty($json['oc'])) {
+                $oc = strtr($this->ocservConf($json['oc']), $certs);
+                $this->applyConfig(BOT_DATA . '/ocserv/ocserv.conf', $oc, 'oc', 'ocserv -t -c %s', checkOnly: true);
+            }
+        } finally {
+            foreach ($certs as $path) {
+                @unlink($path);
+            }
+        }
+    }
+
     public function applyBackup(array $json, bool $local)
+    {
+        // Use the same lock order as xrayUpdateRules. No interactive node
+        // change can slip between the snapshot and a possible rollback.
+        $error = $this->withXrayLock(fn() => bot_lock($this->pac, fn() => $this->restoreLocked($json)));
+        if ($error !== '') {
+            if ($local) {
+                throw new RuntimeException($error);
+            }
+            $this->send($this->input['chat'], $this->i18n($error));
+            return;
+        }
+        $this->language = ($this->getPacConf()['language'] ?? null) ?: 'en';
+        $this->limit    = ($this->getPacConf()['limitpage'] ?? null) ?: 5;
+        if (!$local) {
+            $this->send($this->input['chat'], 'end import');
+            $this->menu();
+        } else {
+            $this->update($this->input['chat'], $this->input['message_id'], 'end import');
+        }
+    }
+
+    private function restoreLocked(array $json): string
+    {
+        $this->restoreServices = [];
+        try {
+            // An unchanged disabled OC installation needs no activation.
+            if (!empty($json['oc']) && $this->ocDisabled()) {
+                if ($json['oc'] !== bot_read(BOT_DATA . '/ocserv/ocserv.conf') ||
+                    $json['ocu'] !== bot_read(BOT_DATA . '/ocserv/ocserv.passwd')) {
+                    return 'restore rejected';
+                }
+                unset($json['oc'], $json['ocu']);
+            }
+            $this->checkRestore($json);
+        } catch (Throwable $e) {
+            return 'restore rejected';
+        }
+        $journal = new RestoreJournal();
+        $journal->begin();
+        $this->restoring = true;
+        try {
+            $this->installBackup($json);
+            $this->writeWebSecrets();
+            return '';
+        } catch (Throwable $e) {
+            error_log('Restore stopped at ' . basename($e->getFile()) . ':' . $e->getLine());
+        } finally {
+            $journal->end();
+            $this->restoring = false;
+        }
+        // Stop writers before replacing their files. Try every recovery
+        // step even if one of the containers remains unreachable.
+        $ok = true;
+        if (isset($this->restoreServices['ad'])) {
+            try {
+                $this->stopAd();
+            } catch (Throwable $e) {
+                $ok = false;
+            }
+        }
+        $ok = $journal->rollback() && $ok;
+        foreach (array_keys($this->restoreServices) as $service) {
+            try {
+                if (!$this->recoverService($service)) {
+                    throw new RuntimeException();
+                }
+            } catch (Throwable $e) {
+                $ok = false;
+                error_log("Restore rollback: check $service");
+            }
+        }
+        return $ok ? 'restore reverted' : 'restore incomplete';
+    }
+
+    private function recoverService(string $service): bool
+    {
+        if ($service === 'xr') {
+            $this->startXray();
+            return in_array($this->xrayState, ['running', 'idle'], true);
+        }
+        if ($service === 'ad') {
+            $this->adguardChanged = false;
+            $this->startAd();
+            for ($n = 0; $n < 10; $n++) {
+                if ($this->adguardUp()) {
+                    return true;
+                }
+                usleep(500000);
+            }
+            return false;
+        }
+        if ($service === 'oc') {
+            $command = 'pkill ocserv; ocserv -c /etc/ocserv/ocserv.conf && sleep 1 && pgrep ocserv >/dev/null';
+        } else {
+            $command = ($service === 'ng' ? self::NGINX_NG : self::NGINX_UP) . ' -s reload';
+        }
+        return $this->sshRun($command, $service)['rc'] === 0;
+    }
+
+    private function installBackup(array $json): void
     {
         // certs
         if (!empty($json['ssl'])) {
@@ -380,22 +530,17 @@ trait BotBackup
             $out[] = 'update adguard';
             $this->update($this->input['chat'], $this->input['message_id'], implode("\n", $out));
             $this->stopAd();
-            $this->saveAdguard($json['ad']);
+            if (!$this->saveAdguard($json['ad'])) {
+                throw new RuntimeException('AdGuard config rejected');
+            }
             $this->startAd();
         }
         // xray
         if (!empty($json['xray']) || isset($json['pac']['warplist']) || isset($json['pac']['warp_mode'])) {
             $out[] = 'update xray';
             $this->update($this->input['chat'], $this->input['message_id'], implode("\n", $out));
-            // Never install exit credentials from a backup. Unresolved aliases are blocked.
-            $localXray = $this->getXray();
-            $restored = !empty($json['xray']) ? $json['xray'] : $localXray;
-            $restored['outbounds'] = array_values($this->exitNodes($localXray));
-            if (!$this->xrayUpdateRules($restored)) {
-                if ($local) {
-                    throw new RuntimeException('xray config rejected');
-                }
-                return;
+            if (!$this->xrayUpdateRules($this->restoredXray($json))) {
+                throw new RuntimeException('Xray config rejected');
             }
             if (!empty($json['xray'])) {
                 $this->adguardXrayClients();
@@ -418,10 +563,7 @@ trait BotBackup
             $this->update($this->input['chat'], $this->input['message_id'], implode("\n", $out));
             bot_write(BOT_DATA . '/ocserv/ocserv.passwd', (string) $json['ocu']);
             if (!$this->restartOcserv($json['oc'])) {
-                if ($local) {
-                    throw new RuntimeException('oc config rejected');
-                }
-                return;
+                throw new RuntimeException('OpenConnect config rejected');
             }
             // the camouflage secret, for the Mini App (as prepare() does)
             if (preg_match('~^camouflage_secret\s*=\s*"([^"\n]*)"~m', bot_read(BOT_DATA . '/ocserv/ocserv.conf'), $m)) {
@@ -443,16 +585,6 @@ trait BotBackup
         $this->update($this->input['chat'], $this->input['message_id'], implode("\n", $out));
 
         $this->cloakNginx();
-
-        $out[] = "end import";
-        $this->language = ($this->getPacConf()['language'] ?? null) ?: 'en';
-        $this->limit    = ($this->getPacConf()['limitpage'] ?? null) ?: 5;
-        if (!$local) {
-            $this->send($this->input['chat'], implode("\n", $out));
-            $this->menu();
-        } else {
-            $this->update($this->input['chat'], $this->input['message_id'], implode("\n", $out));
-        }
     }
 
     public function backup()

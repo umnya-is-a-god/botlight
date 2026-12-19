@@ -16,6 +16,27 @@ done
 # HEAD and the branch upstream are the same commit: nothing new to install
 # shellcheck disable=SC2016 # $1 is the stub's argument
 printf '[ "$1" = rev-parse ] && echo 0123abcd\n' >> "$tmp/bin/git"
+cat >> "$tmp/bin/curl" <<'STUB'
+while [ "$#" -gt 1 ] && [ "$1" != "-K" ]; do shift; done
+[ "$1" = "-K" ] || exit 1
+method=$(sed 's|.*/||;s/"$//' "$2")
+printf '%s %s\n' "$method" "$(cat)" >> telegram
+if [ "$method" = editMessageText ] && [ -f reject-edit ]; then
+    echo '{"ok":false}'
+else
+    echo '{"ok":true,"result":{}}'
+fi
+STUB
+cat >> "$tmp/bin/make" <<'STUB'
+if [ "$1" = port-apply ] && [ -f fail-port ]; then exit 1; fi
+STUB
+cat >> "$tmp/bin/docker" <<'STUB'
+case "$*" in
+    "image inspect --format {{.Id}} "*) echo image1 ;;
+    "compose config --services") printf 'php\nxr\n' ;;
+    "compose ps -a "*) printf 'php running healthy\nxr running healthy\n' ;;
+esac
+STUB
 : > "$tmp/calls"
 failed=0
 # check DESCRIPTION COMMAND...: ok when the command succeeds
@@ -47,10 +68,29 @@ sleep 3
 check 'unknown command: containers not stopped' not_called 'docker compose down'
 check 'unknown command: dropped from the pipe' test ! -s "$tmp/update/pipe"
 
-printf 'ad:1' > "$tmp/update/pipe"
-sleep 2
+port_request() {
+    : > "$tmp/telegram"
+    : > "$tmp/update/menu"
+    printf '1:test' > "$tmp/update/key"
+    printf '{"chat_id":1,"message_id":%s}' "$2" > "$tmp/update/curl"
+    printf '%s' "$1" > "$tmp/update/pipe"
+    for _ in {1..50}; do
+        if [ -s "$tmp/update/menu" ]; then break; fi
+        sleep 0.1
+    done
+    check "$1: back to ports" grep -qx '1:ports' "$tmp/update/menu"
+}
+port_request ad:1 41
 check 'publish only AdGuard' called 'make port-apply S=ad OPEN=1'
-check 'back to ports' grep -qx '0:ports' "$tmp/update/menu"
+check 'opening replaces progress' test "$(cat "$tmp/telegram")" = 'editMessageText {"chat_id":1,"message_id":41,"text":"ad: port published"}'
+port_request ad:0 42
+check 'closing replaces progress without a duplicate' test "$(cat "$tmp/telegram")" = 'editMessageText {"chat_id":1,"message_id":42,"text":"ad: port closed"}'
+touch "$tmp/reject-edit"
+port_request dnstt:0 43
+check 'rejected edit sends the result separately' grep -Fxq 'sendMessage {"chat_id":1,"text":"dnstt: port closed"}' "$tmp/telegram"
+touch "$tmp/fail-port"
+port_request dnstt:1 null
+check 'no message id: send only the failure' test "$(cat "$tmp/telegram")" = 'sendMessage {"chat_id":1,"text":"dnstt: port change failed, check service and bindings"}'
 printf 'xr:1' > "$tmp/update/pipe"
 sleep 2
 check 'no arbitrary service' not_called 'make port-apply S=xr'
@@ -69,12 +109,20 @@ check 'OC started' called 'make oc-start'
 check 'disabled state cleared' test ! -d "$tmp/update/oc.disabled"
 check 'OC switch leaves other services running' not_called 'docker compose down'
 
+rm "$tmp/reject-edit"
+: > "$tmp/telegram"
+printf '1:test' > "$tmp/update/key"
+printf '{"chat_id":1,"message_id":44}' > "$tmp/update/curl"
 printf '2' > "$tmp/update/pipe"
 sleep 3
 check 'restart (2): containers stopped' called 'docker compose down'
 check 'restart (2): started again' called 'make start'
 check 'restart (2): no backup' not_called 'backup sent'
 check 'restart (2): the bot told it starts for a host command' test -e "$tmp/update/restarting"
+check 'restart (2): progress becomes the final report' test "$(tail -2 "$tmp/telegram")" = \
+'editMessageText {"chat_id":1,"message_id":44,"text":"checking the containers"}
+editMessageText {"chat_id":1,"message_id":44,"text":"bot started"}'
+check 'restart (2): no duplicate result' test "$(grep -c '^sendMessage ' "$tmp/telegram")" = 0
 
 # new images (3) when the registry has nothing new: nothing is stopped
 : > "$tmp/calls"
@@ -102,6 +150,10 @@ check 'update (1), nothing new: no backup' not_called 'backup sent'
 # shellcheck disable=SC2016
 printf '#!/bin/sh\necho "git $*" >> "%s/calls"\ncase "$*" in\n    "rev-parse -q --verify HEAD") echo aaaa ;;\n    rev-parse*) echo bbbb ;;\nesac\n' "$tmp" > "$tmp/bin/git"
 : > "$tmp/calls"
+touch "$tmp/reject-edit"
+: > "$tmp/telegram"
+printf '1:test' > "$tmp/update/key"
+printf '{"chat_id":1,"message_id":45}' > "$tmp/update/curl"
 printf '1' > "$tmp/update/pipe"
 sleep 6
 check 'update (1), new commits: backup sent' called 'backup sent'
@@ -109,6 +161,9 @@ check 'update (1), new commits: containers stopped' called 'docker compose down'
 check 'update (1), new commits: backup before the stop' \
     test "$(grep -n -m1 'backup sent' "$tmp/calls" | cut -d: -f1)" -lt "$(grep -n -m1 'docker compose down' "$tmp/calls" | cut -d: -f1)"
 check 'update (1), new commits: started again' called 'make start'
+check 'update (1): rejected edit preserves update and backup details' test "$(tail -2 "$tmp/telegram")" = \
+'editMessageText {"chat_id":1,"message_id":45,"text":"bot started\n\nupdated\nbackup: sent"}
+sendMessage {"chat_id":1,"text":"bot started\n\nupdated\nbackup: sent"}'
 
 [ "$failed" -eq 0 ] && echo "all passed" || echo "$failed failed"
 exit "$failed"

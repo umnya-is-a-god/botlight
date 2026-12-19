@@ -70,6 +70,11 @@ services:
               required: false
         stop_grace_period: 1s
         command: ["/bin/sh", "/scripts/start_upstream.sh"]
+        healthcheck:
+            test: ["CMD", "/bin/sh", "/scripts/check_process.sh", "/var/run/nginx.pid", "nginx", "nginx", "-t", "-q", "-c", "/etc/nginx/bot/upstream.conf"]
+            interval: 10s
+            timeout: 5s
+            retries: 3
         networks:
             default:
                 ipv4_address: 10.10.0.10
@@ -140,7 +145,7 @@ services:
             xr:
                 condition: service_started
         healthcheck:
-            test: ["CMD", "nginx", "-t", "-q", "-c", "/etc/nginx/bot/nginx.conf"]
+            test: ["CMD", "/bin/sh", "/scripts/check_process.sh", "/var/run/nginx.pid", "nginx", "nginx", "-t", "-q", "-c", "/etc/nginx/bot/nginx.conf"]
             interval: 10s
             timeout: 5s
             retries: 3
@@ -342,6 +347,11 @@ services:
             default:
                 ipv4_address: 10.10.0.5
         entrypoint: ["/bin/sh", "/scripts/start_ad.sh"]
+        healthcheck:
+            test: ["CMD", "/bin/sh", "/scripts/check_process.sh", "/opt/adguardhome/pid", "AdGuardHome"]
+            interval: 10s
+            timeout: 5s
+            retries: 3
         logging: *default-logging
     xr:
         # built on GitHub (scripts/images.sh), or here from the build section below
@@ -390,6 +400,12 @@ services:
               required: false
         stop_grace_period: 1s
         command: ["/bin/sh", "/scripts/start_xray.sh"]
+        healthcheck:
+            test: ["CMD", "/bin/sh", "/scripts/xray_service.sh", "check"]
+            interval: 10s
+            timeout: 5s
+            retries: 3
+            start_period: 15s
         # iptables: egress filter for client traffic (start_xray.sh): NET_ADMIN
         networks:
             default:

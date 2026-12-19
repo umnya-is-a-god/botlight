@@ -20,7 +20,8 @@ class MonitorBot extends Bot
     public bool $ocOff = true;
     public array $commands = [];
     public function hostCommand($cmd, $draft) { $this->commands[] = [$cmd, $draft]; }
-    public function getClientsOc() { return ['test']; }
+    public array $ocUsers = ['test'];
+    public function getClientsOc() { return $this->ocUsers; }
     public function secret(string $name): string { return ''; }
     public bool $dot = false;
     public function gitState(): array { return ['behind' => 0, 'branch' => 'dev']; }
@@ -203,13 +204,16 @@ $buttons = function () use ($b) {
 };
 $b->action();
 check('PAC search shows total', $buttons()['/pacSearch'] === '🔍 Search (4)');
+check('PAC shows the current page and total', $buttons()['/pacMenu 0'] === '1/4');
 $main = array_column(array_merge(...$b->menu(return: true)[1]), 'text', 'callback_data');
 check('no PAC count in main menu', $main['/pacMenu 0'] === 'PAC');
 $b->filterPac('EXAMPLE');
+check('PAC counts only matching pages', $buttons()['/pacMenu 0'] === '1/2');
 check('PAC before pagination, includes disabled', $buttons()['/pacSearch'] === '🔍 EXAMPLE (2)' && isset($buttons()['/pacMenu 1'])
     && !isset($buttons()['/deleteAll includelist']));
 $b->input['callback'] = '/pacMenu 1';
 $b->action();
+check('PAC shows the last matching page', $buttons()['/pacMenu 1'] === '2/2');
 $id = $b->shortId('two.example');
 check('filtered page has stable id', isset($buttons()["/changeincludelist $id 1"]));
 $b->input['callback'] = "/changeincludelist $id 1";
@@ -218,6 +222,7 @@ check('toggle correct result', $b->settings['includelist']['two.example'] && iss
 $b->input['callback'] = "/deleteincludelist $id 1";
 $b->action();
 check('delete clamps page', !isset($b->settings['includelist']['two.example']) && $buttons()['/pacSearch'] === '🔍 EXAMPLE (1)');
+check('single page needs no navigation', !isset($buttons()['/pacMenu 0']));
 $b->filterPac('ПРИМЕР');
 check('unicode search', $buttons()['/pacSearch'] === '🔍 ПРИМЕР (1)');
 $b->filterPac('nothing');
@@ -231,6 +236,22 @@ check('reset all pages', isset($buttons()['/pacMenu 2']) && !isset($buttons()['/
 $b->filterPac('nothing');
 $b->addInclude('new.example', 'includelist');
 check('adding domain clears filter', !isset($_SESSION['pacSearch']));
+$ips = ['192.0.2.1', '192.0.2.2', '192.0.2.3'];
+$b->settings['deny'] = $ips;
+$b->denyList();
+check('blocklist wraps from first to last', $buttons()['/denyList 0 0'] === '1/3'
+    && $buttons()['/denyList 2 0'] === '<<' && $buttons()['/denyList 1 0'] === '>>');
+$b->settings['white'] = $ips;
+$b->denyList(2, 1);
+check('ignorelist wraps to first without changing list', $buttons()['/denyList 2 1'] === '3/3'
+    && $buttons()['/denyList 0 1'] === '>>');
+$b->analysisCache = tempnam(sys_get_temp_dir(), 'analysis');
+file_put_contents($b->analysisCache, json_encode(['time' => time(), 'ip' => array_fill_keys($ips, 1)]));
+$b->settings['deny'] = [$ips[0]];
+$b->settings['white'] = [];
+$b->analysisIp(1);
+unlink($b->analysisCache);
+check('analysis page count excludes blocked IPs', $buttons()['/analysisIp 1'] === '2/2');
 $b->input['callback'] = '/rebuild';
 foreach (['ru' => ['05:23 МСК', '24 часа', 'пакетов Alpine'], 'en' => ['02:23 UTC', '24 hours', 'Alpine package']] as $lang => $terms) {
     $b->language = $lang;
@@ -239,4 +260,217 @@ foreach (['ru' => ['05:23 МСК', '24 часа', 'пакетов Alpine'], 'en'
     check("image schedule and update policy in $lang", array_filter($terms, fn($term) => !str_contains($text, $term)) === []
         && isset($buttons()['/rebuildYes']));
 }
+// No network calls. Feed the cron step GitHub releases and Telegram replies.
+class SeriesBot extends MonitorBot
+{
+    public array $releases = [];
+    public int $checks = 0;
+    public string $installed = '1.14.9';
+    protected function installedSingBoxVersion(): string { return $this->installed; }
+    protected function singBoxReleases(): array { $this->checks++; return $this->releases; }
+}
+$now = 1800000000;
+$stable = static fn(string $tag, int $age = 72 * 3600) => [
+    'tag_name' => $tag, 'draft' => false, 'prerelease' => false,
+    'published_at' => gmdate('Y-m-d\TH:i:s\Z', $now - $age),
+];
+$preview = new SeriesBot('', $i);
+$preview->reply = ['ok' => true];
+$preview->releases = [
+    $stable('v1.15.0-alpha.3'), $stable('v1.15.0-beta.4'), $stable('v1.15.0-rc.1'),
+    ['prerelease' => true] + $stable('v1.15.0'), ['draft' => true] + $stable('v1.16.0'),
+];
+$preview->checkSingBoxSeries($now);
+check('alpha, beta, RC, GitHub prereleases and drafts never alert', !$preview->calls && !$preview->state);
+$preview->releases = [$stable('v1.15.0', 0)];
+$preview->checkSingBoxSeries($now + 86400);
+$preview->checkSingBoxSeries($now + 72 * 3600 - 1);
+check('older previews do not shorten the stable wait', !$preview->calls);
+$preview->checkSingBoxSeries($now + 72 * 3600);
+check('stable release after previews gets its own 72-hour timer', count($preview->calls) === 1);
+
+$s = new SeriesBot('', $i);
+$s->language = 'ru';
+$s->mockAdmin = 42;
+$s->reply = ['ok' => true];
+$s->state = ['image_versions' => ['php' => '8.3.38']];
+$s->releases = [
+    $stable('v1.15.1', 300), $stable('v1.15.0'), $stable('v1.14.10'), $stable('v1.9.9'),
+    $stable('v1.16.0-beta.1'), ['prerelease' => true] + $stable('v2.0.0'),
+    ['draft' => true] + $stable('v3.0.0'), $stable('v4.0.0<a>'), ['tag_name' => 'v5.0.0'],
+    ['published_at' => 'last year'] + $stable('v6.0.0'),
+];
+$s->checkSingBoxSeries($now - 2);
+$s->checkSingBoxSeries($now - 1);
+check('no early or non-stable alerts and no per-tick API calls', !$s->calls && $s->checks === 1);
+$s->checkSingBoxSeries($now);
+$notice = $s->calls[0][1] ?? [];
+check('first stable patch triggers one main-admin alert at 72h despite a newer patch', count($s->calls) === 1
+    && $notice['chat_id'] === 42 && str_contains($notice['text'], 'Новая серия sing-box 1.15.x')
+    && str_contains($notice['text'], 'releases/tag/v1.15.0"') && str_contains($notice['text'], '1.14.9')
+    && $s->state['image_versions'] === ['php' => '8.3.38'] && !$s->commands);
+
+$after = new SeriesBot('', $i);
+$after->state = $s->state;
+$after->releases = [$stable('v1.15.2'), $stable('v1.15.0')];
+$after->checkSingBoxSeries($now);
+check('restart and further patches do not repeat the series', !$after->calls);
+$after->releases = [$stable('v2.0.0'), $stable('v1.16.0')];
+$after->reply = ['ok' => false];
+$after->checkSingBoxSeries($now + 86400);
+check('failed Telegram delivery leaves the next series pending', count($after->calls) === 1 && $after->state === $s->state);
+$after->reply = ['ok' => true];
+$after->checkSingBoxSeries($now + 86400 + 3600);
+check('next minor and major each notify once in order', count($after->calls) === 3
+    && str_contains($after->calls[1][1]['text'], 'New sing-box series 1.16.x')
+    && str_contains($after->calls[2][1]['text'], 'New sing-box series 2.0.x')
+    && $after->state['singbox_series_notified'] === '2.0' && !$after->commands);
+$after->checkSingBoxSeries($now + 2 * 86400 + 3600);
+check('no repeat after 24 hours', count($after->calls) === 3);
+$s = new SeriesBot('', $i);
+$s->installed = '2.1.0';
+$s->releases = [$stable('v1.16.0'), $stable('v2.1.1')];
+$s->checkSingBoxSeries($now);
+check('installed version sets the comparison floor', !$s->calls);
+$s = new SeriesBot('', $i);
+$s->mockAdmin = 0;
+$s->checkSingBoxSeries($now);
+check('no release request without an admin', !$s->checks);
+$s->mockAdmin = 42;
+$s->checkSingBoxSeries($now + 3600);
+$s->checkSingBoxSeries($now + 3601);
+check('empty upstream response backs off without advancing state', $s->checks === 1 && !$s->state && !$s->calls);
+
+$b->calls = [];
+$report = "v2.1.1 → v2.2\nUpdating 123abcd..abcdef0\nFast-forward\n"
+    . str_repeat(" app/a&b<1>.php | 42 +++++++-----\n", 120) . " 120 files changed";
+$b->sendUpdateReport(1, $report, 42);
+$parts = [];
+$valid = true;
+foreach ($b->calls as [$method, $data]) {
+    $html = $data['text'];
+    $valid = $valid && $method === 'sendMessage' && $data['chat_id'] === 1
+        && $data['reply_to_message_id'] === ($parts ? null : 42)
+        && $data['parse_mode'] === 'HTML' && mb_strlen($html) <= 3096
+        && str_starts_with($html, '<pre>') && str_ends_with($html, '</pre>') && !str_contains($html, '<1>');
+    $parts[] = html_entity_decode(substr($html, 5, -6));
+}
+check('long update reports keep complete escaped file rows in each code block',
+    $valid && count($parts) > 1 && implode("\n", $parts) === $report);
+$b->calls = [];
+$b->sendUpdateReport(1, "not updated: <conflict>");
+check('update errors remain visible', $b->calls[0][1]['text'] === '<pre>not updated: &lt;conflict&gt;</pre>');
+
+// Feed Telegram updates to the real router. Keep sessions, templates and
+// address lists in memory and leave the nginx includes alone.
+class ButtonBot extends MonitorBot
+{
+    public array $templates = [];
+    public function session() {}
+    public function getTemplates(string $type): array { return $this->templates; }
+    public function syncDeny()
+    {
+        foreach (['deny', 'white'] as $list) {
+            $this->settings[$list] = array_unique($this->settings[$list] ?? []);
+            sort($this->settings[$list]);
+        }
+    }
+}
+
+$bot = new ButtonBot('', $i);
+$bot->settings += ['domain' => 'vpn.example.org', 'oc_domain' => 'vpn', 'adminhash' => str_repeat('a', 32)];
+$bot->reply = ['ok' => true, 'result' => ['message_id' => 55]];
+$msg = ['message_id' => 42, 'chat' => ['type' => 'private', 'id' => 1], 'from' => ['id' => 1]];
+$_SESSION = [];
+$tap = function (string $command) use ($bot, $msg) {
+    $bot->calls = [];
+    $bot->input(['callback_query' => ['message' => $msg, 'id' => 'tap', 'from' => $msg['from'], 'data' => $command]]);
+    $keys = [];
+    $acks = 0;
+    foreach ($bot->calls as [$method, $data]) {
+        if ($method === 'answerCallbackQuery') {
+            $acks++;
+        }
+        if (in_array($method, ['sendMessage', 'editMessageText'], true) && trim($data['text']) === '') {
+            throw new RuntimeException("blank message after $command");
+        }
+        $rows = json_decode($data['reply_markup'] ?? '{}', true)['inline_keyboard'] ?? [];
+        if (count(array_merge(...$rows)) > 100) {
+            throw new RuntimeException("too many buttons after $command");
+        }
+        foreach (array_merge(...$rows) as $key) {
+            if (isset($key['callback_data'])) {
+                if (strlen($key['callback_data']) > 64 || trim($key['text']) === '') {
+                    throw new RuntimeException("bad button after $command");
+                }
+                $keys[$key['callback_data']] = $key['text'];
+            }
+        }
+    }
+    if ($acks !== 1) {
+        throw new RuntimeException("expected one acknowledgement after $command, got $acks");
+    }
+    return $keys;
+};
+set_error_handler(function ($level, $error) {
+    if (error_reporting() & $level) {
+        throw new RuntimeException($error);
+    }
+    return false;
+});
+$tap('/exitHttps');
+check('an alert is the only callback answer', count($bot->calls) === 1 && $bot->calls[0][1]['show_alert']);
+$tap('/menu pac');
+check('legacy PAC button only renders once', array_column($bot->calls, 0) === ['editMessageText', 'answerCallbackQuery']);
+$bot->limit = 1;
+$bot->settings['includelist'] = ['b.example' => true, 'z.example' => true];
+$tap('/include includelist');
+check('prompt works without a Telegram username', isset($_SESSION['reply'][55]) && !str_starts_with($bot->calls[0][1]['text'], '@'));
+$bot->calls = [];
+$bot->input(['message' => ['text' => 'A.example', 'reply_to_message' => ['message_id' => 55], 'message_id' => 56] + $msg]);
+check('reply edits original menu on first sorted page without answering a message ID',
+    array_column($bot->calls, 0) === ['deleteMessage', 'deleteMessage', 'editMessageText']
+    && $bot->calls[2][1]['message_id'] === 42 && str_contains($bot->calls[2][1]['reply_markup'], 'a.example'));
+$bot->reply = ['ok' => false];
+$tap('/include includelist');
+check('failed prompt leaves no reply handler', empty($_SESSION['reply']));
+$bot->reply = ['ok' => true, 'result' => ['message_id' => 55]];
+check('empty block and ignore lists still open', isset($tap('/denyList 0 0')['/include deny'], $tap('/denyList 0 1')['/include white']));
+$cidr = '1111:2222:3333:4444:5555:6666:100.100.100.100/128';
+$bot->settings['deny'] = ['10.0.0.0/8', $cidr];
+$card = array_search($cidr, $tap('/denyList 1 0'), true);
+$actions = $tap($card);
+$ignore = array_search($bot->i18n('ignore'), $actions, true);
+check('CIDR card has list actions and the right back page, no single-IP lookups',
+    isset($actions['/denyList 1 0']) && $ignore && !preg_grep('~^/(ipInfo|searchIp|searchSuspiciousIp|cleanLogs) ~', array_keys($actions)));
+$tap($ignore);
+check('moving subnet removes the block', $bot->settings['deny'] === ['10.0.0.0/8'] && $bot->settings['white'] === [$cidr]);
+$bot->settings['deny'][] = '192.0.2.19';
+$tap($ignore);
+check('stale button never targets the replacement', $bot->settings['deny'][1] === '192.0.2.19');
+$v6 = $tap('/searchLogs 2001:db8::1');
+check('IPv6 card has no unsupported analysis', isset($v6['/searchIp 2001:db8::1']) && !isset($v6['/searchSuspiciousIp 2001:db8::1']));
+$v4 = $tap('/searchLogs 192.0.2.19 a 2 0');
+check('IPv4 analysis retains its original page', isset($v4['/analysisIp 2'], $v4['/searchSuspiciousIp 192.0.2.19'], $v4['/cleanLogs 192.0.2.19 1']));
+$tap('/allowIp 192.0.2.19 1');
+check('previous delete button stays usable', isset($tap('/cleanDeny')['/denyList 0 0']) && $bot->settings['deny'] === []);
+$bot->limit = 100;
+foreach (range(1, 101) as $n) {
+    $bot->settings['includelist']["host$n.example"] = true;
+    $bot->settings['rulessetlist']["proxy:86400:https://example.org/" . str_repeat('a', 120) . "/$n.srs"] = true;
+    $bot->templates["name$n"] = [];
+    $bot->ocUsers[] = "oc$n";
+}
+check('large PAC and ruleset lists keep navigation', isset($tap('/pacMenu 0')['/pacMenu 1'], $tap('/xtlsrulesset')['/xtlsrulesset 1'])
+    && mb_strlen(strip_tags($bot->calls[0][1]['text'])) <= 4096);
+$tap('/defaultTemplate sing ' . base64_encode('name1'));
+check('origin restores default without a name argument', isset($tap('/defaultTemplate sing')['/templates sing 1'])
+    && !isset($bot->settings['defaultsingtemplate']));
+check('last template remains reachable', isset($tap('/templates sing 4')['/downloadTemplate sing ' . base64_encode('name101')]));
+$bot->ocOff = false;
+$oc = $tap('/ocPage 2');
+$toggled = $tap('/ocPower stop 2');
+check('OpenConnect switch keeps the user page', isset($oc['/ocPower stop 2'], $toggled['/ocPower start 2'])
+    && $oc['/ocPage 2'] === '3/3' && $toggled['/ocPage 2'] === '3/3');
+restore_error_handler();
 done();

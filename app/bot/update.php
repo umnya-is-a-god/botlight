@@ -263,6 +263,94 @@ trait BotUpdate
         }
     }
 
+    // Image builds stay on one series. Check upstream separately even when
+    // there is no new PHP image. Never treat a release as an install request.
+    private int $nextSingBoxCheck = 0;
+
+    protected function installedSingBoxVersion(): string
+    {
+        exec('sing-box version 2>/dev/null', $lines, $rc);
+        return $rc === 0 && preg_match('~^sing-box version v?(\d+\.\d+\.\d+)$~D', $lines[0] ?? '', $m) ? $m[1] : '';
+    }
+
+    protected function singBoxReleases(): array
+    {
+        // A newer patch must not restart the first release's 72-hour wait.
+        $ch = curl_init('https://api.github.com/repos/SagerNet/sing-box/releases?per_page=20');
+        curl_setopt_array($ch, [
+            CURLOPT_USERAGENT => 'botlight',
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_ENCODING => '',
+            CURLOPT_IPRESOLVE => CURL_IPRESOLVE_V4,
+            CURLOPT_CONNECTTIMEOUT => 3,
+            CURLOPT_TIMEOUT => 10,
+            CURLOPT_MAXFILESIZE => 10 * 1024 * 1024,
+        ]);
+        $body = curl_exec($ch);
+        if (!is_string($body) || curl_getinfo($ch, CURLINFO_RESPONSE_CODE) !== 200) {
+            return [];
+        }
+        $releases = json_decode($body, true, 32);
+        return is_array($releases) && array_is_list($releases) ? $releases : [];
+    }
+
+    public function checkSingBoxSeries(?int $now = null): void
+    {
+        $now ??= time();
+        if ($now < $this->nextSingBoxCheck) {
+            return;
+        }
+        // Back off for an hour on failure. Cron itself runs every ten seconds.
+        $this->nextSingBoxCheck = $now + 3600;
+        $admin = (int) ($this->config()['admin'][0] ?? 0);
+        if (!$admin || ($installed = $this->installedSingBoxVersion()) === '') {
+            return;
+        }
+        $releases = $this->singBoxReleases();
+        if (!$releases) {
+            return;
+        }
+        $last = $this->getState()['singbox_series_notified'] ?? '0.0';
+        $next = $now + 86400;
+        $pending = [];
+        foreach ($releases as $release) {
+            if (($release['draft'] ?? true) !== false || ($release['prerelease'] ?? true) !== false
+                || !is_string($release['tag_name'] ?? null)
+                || !preg_match('~^v((\d{1,6}\.\d{1,6})\.\d{1,6})$~D', $release['tag_name'], $m)
+                || !is_string($release['published_at'] ?? null)) {
+                continue;
+            }
+            [, $version, $series] = $m;
+            if (version_compare($series, $installed, '<=') || version_compare($series, $last, '<=')) {
+                continue;
+            }
+            $published = strtotime($release['published_at']);
+            if (!$published || $published > $now || gmdate('Y-m-d\TH:i:s\Z', $published) !== $release['published_at']) {
+                continue;
+            }
+            // Wake up at the 72-hour mark if it comes before tomorrow's poll.
+            $due = $published + 72 * 3600;
+            if ($due > $now) {
+                $next = min($next, $due);
+            } elseif (!isset($pending[$series]) || version_compare($version, $pending[$series], '>')) {
+                $pending[$series] = $version;
+            }
+        }
+        uksort($pending, 'version_compare');
+        foreach ($pending as $series => $version) {
+            $link = "<a href=\"https://github.com/SagerNet/sing-box/releases/tag/v$version\">$version</a>";
+            $text = sprintf($this->i18n('sing-box new series'), $series, $link, $installed);
+            if (empty($this->send($admin, $text)['ok'])) {
+                return;
+            }
+            $this->updateState(function ($state) use ($series) {
+                $state['singbox_series_notified'] = $series;
+                return $state;
+            });
+        }
+        $this->nextSingBoxCheck = $next;
+    }
+
     public function rebuildMenu()
     {
         if (!$this->mainAdminOnly()) {
@@ -411,6 +499,49 @@ trait BotUpdate
         $this->menu('update');
     }
 
+    // On the first update the previous update.sh still writes commit titles.
+    // Only reconstruct an ordinary fast-forward, never a branch switch or error.
+    private function upgradeOldReport(string $report): string
+    {
+        if (!preg_match('~\A((?:local changes saved: [^\n]+\n)?(?:v[\d.]+ → v[\d.]+\n)?)- ([^\n]+)~', $report, $m)) {
+            return $report;
+        }
+        exec('git -C / merge-base --is-ancestor ORIG_HEAD HEAD 2>/dev/null'
+            . ' && git -C / log --no-merges -1 --format=%s ORIG_HEAD..HEAD 2>/dev/null', $title, $rc);
+        if ($rc || ($title[0] ?? '') !== $m[2]) {
+            return $report;
+        }
+        $from = exec('git -C / rev-parse --short ORIG_HEAD 2>/dev/null');
+        $to = exec('git -C / rev-parse --short HEAD 2>/dev/null');
+        exec('LC_ALL=C git -C / diff --no-color --no-ext-diff --no-textconv --stat=52 ORIG_HEAD HEAD -- 2>/dev/null', $stats, $rc);
+        if ($rc || !$from || !$to) {
+            return $report;
+        }
+        return $m[1] . "Updating $from..$to\nFast-forward\n" . ($stats ? implode("\n", $stats) : '0 files changed');
+    }
+
+    // Each Telegram message needs its own complete <pre> block. Keep file
+    // rows together and escape after splitting so entities cannot be cut.
+    public function sendUpdateReport(int $chat, string $report, ?int $to = null): void
+    {
+        $block = '';
+        foreach (explode("\n", $this->upgradeOldReport($report)) as $line) {
+            // Even 500 quotes fit send()'s 3096-character limit after escaping.
+            foreach (mb_str_split($line . "\n", 500, 'UTF-8') as $part) {
+                $html = htmlspecialchars($part, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+                if (mb_strlen($block . $html, 'UTF-8') > 3000) {
+                    $this->send($chat, '<pre>' . rtrim($block, "\n") . '</pre>', $to);
+                    $to = null;
+                    $block = '';
+                }
+                $block .= $html;
+            }
+        }
+        if ($block !== '') {
+            $this->send($chat, '<pre>' . rtrim($block, "\n") . '</pre>', $to);
+        }
+    }
+
     /**
      * After an update: the message of scripts/update.sh. Versions before
      * ./data reset the repository on update and left a plain settings
@@ -430,7 +561,7 @@ trait BotUpdate
         $chat = preg_match('~^-?\d+$~D', $rm[0] ?? '') ? (int) $rm[0] : (int) ($c['admin'][0] ?? 0);
         $to   = preg_match('~^\d+$~D', $rm[1] ?? '') ? (int) $rm[1] : null;
         if ($m !== '') {
-            $this->send($chat, '<pre>' . htmlspecialchars($m) . '</pre>', $to);
+            $this->sendUpdateReport($chat, $m, $to);
         }
         if (file_exists($this->update)) {
             $this->selfupdate = true;
@@ -457,7 +588,8 @@ trait BotUpdate
         }
         // copies the earlier versions kept in ./update (writable by the
         // containers): moved where only root reads them, never just deleted
-        foreach (glob('/update/json.{failed,unapplied}-*', GLOB_BRACE) ?: [] as $f) {
+        // Alpine's glob() does not support brace expansion.
+        foreach (array_merge(glob('/update/json.failed-*') ?: [], glob('/update/json.unapplied-*') ?: []) as $f) {
             if ($this->keepLegacyUpdate($f, 'old-' . basename($f))) {
                 @unlink($f);
             }

@@ -75,6 +75,34 @@ case "$kind" in
         ;;
     xr)
         check 'Xray accepts the template' 'xray version | head -n 1 && xray run -test -config /c/xray.json'
+        check 'Xray readiness, crash recovery and firewall guard' '
+            set -e
+            mkdir -p /xray /logs
+            jq ".inbounds[0].settings.clients = [{email:\"test\",id:\"00000000-0000-4000-8000-000000000001\"}]" /c/xray.json >/xray/xray.json
+            s=/scripts/xray_service.sh
+            touch /run/xray.ready
+            sh "$s" supervise &
+            sh "$s" restart
+            first=$(cat /run/xray.pid)
+            kill -9 "$first"
+            sleep 0.3
+            if sh "$s" check; then exit 1; fi
+            for i in $(seq 1 15); do
+                if sh "$s" check; then break; fi
+                sleep 1
+            done
+            sh "$s" check
+            test "$first" != "$(cat /run/xray.pid)"
+            cp /c/xray.json /xray/xray.json
+            rc=0
+            sh "$s" restart || rc=$?
+            test "$rc" = 4
+            sh "$s" check
+            test ! -e /run/xray.pid
+            touch /tmp/fw_failed
+            sh "$s" restart || rc=$?
+            test "$rc" = 3
+            if sh "$s" check; then exit 1; fi'
         # the Reality transport the bot switches to (Bot::changeTransport)
         check 'Xray accepts a Reality config' \
             'k=$(xray x25519 | sed -n "s/^Private\s\?[Kk]ey: *//p") && [ -n "$k" ] && jq --arg k "$k" ".inbounds[0].streamSettings = {network: \"tcp\", security: \"reality\", realitySettings: {dest: \"www.example.com:443\", serverNames: [\"www.example.com\"], privateKey: \$k, shortIds: [\"a1b2c3d4\"]}}" /c/xray.json > /tmp/r.json && xray run -test -config /tmp/r.json'

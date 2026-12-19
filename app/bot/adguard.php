@@ -3,6 +3,9 @@
 // AdGuard Home: config, users, panel access, upstreams: methods of class Bot (app/bot.php)
 trait BotAdguard
 {
+    private const AD_NETWORKS = ['10.10.0.0/24' => 'Docker', '10.0.2.0/24' => 'OpenConnect'];
+    private const AD_TEST = 'd=$(mktemp -d); /opt/adguardhome/AdGuardHome --check-config --no-permcheck --no-check-update -c %s -w "$d" > /dev/null; r=$?; rm -rf "$d"; [ $r -eq 0 ]';
+
     // AdGuard's config; an exception if it cannot be read or parsed
     public function getAdguard(): array
     {
@@ -20,7 +23,7 @@ trait BotAdguard
         if (!is_string($y) || $y === '') {
             throw new RuntimeException("cannot encode {$this->adguard}");
         }
-        $ok = $this->applyConfig($this->adguard, $y, 'ad', 'd=$(mktemp -d); /opt/adguardhome/AdGuardHome --check-config --no-permcheck --no-check-update -c %s -w "$d" > /dev/null; r=$?; rm -rf "$d"; [ $r -eq 0 ]');
+        $ok = $this->applyConfig($this->adguard, $y, 'ad', self::AD_TEST);
         $this->adguardChanged = $this->adguardChanged || $ok;
         return $ok;
     }
@@ -100,8 +103,7 @@ trait BotAdguard
         $this->adguardSync();
         // the DoT name is in the certificate: a new one with it
         if (($c['letsencrypt'] ?? '') === 'letsencrypt') {
-            $this->certTask(false);
-            $this->send($this->input['chat'], 'the certificate is renewed for the new name: a message follows');
+            $this->certTask(newName: true);
         }
         $this->menu('adguard');
     }
@@ -186,7 +188,7 @@ trait BotAdguard
         $pac = $this->getPacConf();
         if (!array_key_exists('adg_allowed', $pac) || !empty($pac['adg_allowed'])) {
             $ad['dns']['allowed_clients'] = array_values(array_unique(array_filter(array_merge(
-                ['10.10.0.0/24', '10.0.2.0/24'], // containers, OpenConnect clients
+                array_keys(self::AD_NETWORKS),
                 [$pac['adguardkey'] ?? ''],
                 $ids
             ))));
@@ -252,16 +254,14 @@ trait BotAdguard
             return;
         }
         $ng = BOT_DATA . '/ng/nginx.conf';
-        if (!$reload || !is_file($ng)) {
+        if (!is_file($ng)) {
+            // First boot: this include is tested with the first nginx.conf.
             bot_write($f, $new);
-        } else {
-            bot_write("$ng.test", str_replace('include /etc/nginx/bot/adguard.conf;', 'include /etc/nginx/bot/adguard.conf.new;', bot_read($ng)));
-            $ok = $this->applyConfig($f, $new, 'ng', 'nginx -t -q -c /etc/nginx/bot/nginx.conf.test');
-            @unlink("$ng.test");
-            if (!$ok) {
+        } elseif ($reload) {
+            if (!$this->applyNginxInclude($f, $new, 'ng')) {
                 return;
             }
-            $this->ssh(self::NGINX_NG . ' -s reload', 'ng');
+            $this->reloadNginx('ng');
         }
         $this->writeWebSecrets();
     }
@@ -275,7 +275,8 @@ trait BotAdguard
     {
         exec('JSON=1 dnslookup ' . implode(' ', array_map('escapeshellarg', preg_split('~\s+~', trim($dns)))), $out, $code);
         // a message of its own, the menu goes back in place
-        $this->send($this->input['chat'], mb_substr(($code ? '' : "JSON=1 dnslookup $dns\n") . implode("\n", $out), 0, 4000), mode: false);
+        $result = trim(($code ? '' : "JSON=1 dnslookup $dns\n") . implode("\n", $out));
+        $this->send($this->input['chat'], $result === '' ? $this->i18n('dns check failed') : mb_substr($result, 0, 4000), mode: false);
         $this->menu('adguard');
     }
 
@@ -369,6 +370,9 @@ trait BotAdguard
             while (!$this->adguardUp() && time() < $until) {
                 usleep(500000);
             }
+            if ($this->restoring && !$this->adguardUp()) {
+                throw new RuntimeException('AdGuard startup unconfirmed');
+            }
             // back to the previous config only when AdGuard is known to have
             // stopped: the container answers and the process is gone. Not
             // reachable (starting too) or still starting: nothing is undone.
@@ -386,7 +390,14 @@ trait BotAdguard
     // AdGuard stopped: waits until the process has ended (up to 10 s)
     public function stopAd()
     {
-        return $this->ssh('p=$(cat /opt/adguardhome/pid 2>/dev/null); [ -n "$p" ] || exit 0; kill -15 "$p"; i=0; while kill -0 "$p" 2>/dev/null && [ $i -lt 50 ]; do sleep 0.2; i=$((i+1)); done', 'ad');
+        if ($this->restoring) {
+            $this->restoreServices['ad'] = true;
+        }
+        $r = $this->sshRun('p=$(cat /opt/adguardhome/pid 2>/dev/null); [ -n "$p" ] || exit 0; kill -15 "$p"; i=0; while kill -0 "$p" 2>/dev/null && [ $i -lt 50 ]; do sleep 0.2; i=$((i+1)); done; ! kill -0 "$p" 2>/dev/null', 'ad');
+        if ($this->restoring && $r['rc'] !== 0) {
+            throw new RuntimeException('Cannot stop AdGuard');
+        }
+        return $r['out'];
     }
 
     /**
@@ -402,16 +413,88 @@ trait BotAdguard
         return hash_hmac('sha256', 'adguard-cookie|' . ($day ?? (int) floor(time() / 86400)), $this->key);
     }
 
-    public function adguardMenu()
+    // Persistent clients include disabled users. Only show IDs that are
+    // actually allowed, and use their names from the same AdGuard snapshot.
+    private function adguardAllowedRows(array $ad, string $clientId): array
+    {
+        $names = [];
+        foreach ($ad['clients']['persistent'] ?? [] as $client) {
+            foreach ($client['ids'] ?? [] as $id) {
+                $names[$id] = trim((string) ($client['name'] ?? ''));
+            }
+        }
+        $rows = [];
+        foreach ($ad['dns']['allowed_clients'] as $entry) {
+            $id = (string) $entry;
+            if ($this->validIpOrCidr($id)) {
+                $rows[] = (self::AD_NETWORKS[$id] ?? 'IP') . " · <code>$id</code>";
+            } elseif ($clientId !== '' && $id === $clientId) {
+                $rows[] = 'ClientID · ' . htmlspecialchars($clientId);
+            } elseif (($names[$id] ?? '') !== '' && $names[$id] !== $id) {
+                $rows[] = 'VLESS · ' . htmlspecialchars(mb_substr($names[$id], 0, 64));
+            } else {
+                $rows[] = $this->i18n('adguard unknown client');
+            }
+        }
+        return $rows;
+    }
+
+    public function adguardMenu(int $page = 0)
     {
         // The Mini App verifies Telegram initData and issues the cookie nginx requires.
         $domain = $this->getDomain();
         $admin = $this->getAdminHash();
         $clientId = $this->getPacConf()['adguardkey'] ?? '';
-        $allowed = !empty($this->getAdguard()['dns']['allowed_clients']);
+        $ad = $this->getAdguard();
+        $allowed = $ad['dns']['allowed_clients'] ?? [];
+        $count = count($allowed);
+        $text = [$this->i18n('Menu') . ' -> ' . $this->i18n('ad_title')];
+        if ($this->nginxGetTypeCert() && !empty($ad['tls']['enabled'])) {
+            $off = $this->i18n('off') . ' ' . $this->i18n('port off');
+            $doh = "https://$domain/dns-query" . $this->getHashBot();
+            $address = static fn(string $url) => '<code>' . htmlspecialchars($url) . '</code>';
+            $https = ($ad['tls']['port_https'] ?? 443) === 443;
+            $tls = $this->portSwitches()['ad'] && ($ad['tls']['port_dns_over_tls'] ?? 853) === 853;
+            $withId = $clientId !== '' && ($https || $tls);
+            if ($this->ip && ($https || $tls)) {
+                $text[] = "IP  <code>{$this->ip}</code>";
+            }
+            if ($withId) {
+                $text[] = "\n<b>" . $this->i18n('without ClientID') . '</b>';
+            }
+            $text[] = 'DoH (443)  ' . ($https ? $address($doh) : $off);
+            $text[] = 'DoT (853)  ' . ($tls ? $address("tls://$domain") : $off);
+            if ($withId) {
+                $text[] = "\n<b>" . $this->i18n('with ClientID') . '</b>';
+                if ($https) {
+                    $text[] = 'DoH (443)  ' . $address("$doh/$clientId");
+                }
+                if ($tls) {
+                    $text[] = 'DoT (853)  ' . $address("tls://$clientId.$domain");
+                }
+            }
+            if (($https || $tls) && $allowed) {
+                $text[] = "\n<i>" . $this->i18n('adguard client required') . '</i>';
+            }
+        }
+        $navigation = [];
+        if ($allowed) {
+            $text[] = "\n<b>" . $this->i18n('adguard allowed list') . '</b>';
+            $rows = $this->adguardAllowedRows($ad, $clientId);
+            // Keep the entire HTML menu below send()'s splitting threshold.
+            $space = 3000 - mb_strlen(implode("\n", $text));
+            $size = max(1, min((int) $this->limit, intdiv($space, max(array_map('mb_strlen', $rows)) + 1)));
+            $pages = (int) ceil($count / $size);
+            $page = max(0, min($page, $pages - 1));
+            $text[] = implode("\n", array_slice($rows, $page * $size, $size));
+            if ($pages > 1) {
+                $navigation[] = $this->pageButtons('/adgClients', $page, $pages);
+            }
+        }
         return [
-            'text' => $this->i18n('Menu') . ' -> ' . $this->i18n('ad_title'),
+            'text' => implode("\n", $text),
             'data' => [
+                ...$navigation,
                 [['text' => $this->i18n('web panel'), 'web_app' => ['url' => "https://$domain/webapp$admin/"]]],
                 [
                     ['text' => $this->i18n('change password'), 'callback_data' => '/adguardpsswd'],
@@ -422,7 +505,7 @@ trait BotAdguard
                     ['text' => $this->i18n('reset settings'), 'callback_data' => '/adguardreset'],
                 ],
                 [[
-                    'text' => $this->i18n('allowed clients') . ' ' . $this->i18n($allowed ? 'on' : 'off'),
+                    'text' => $this->i18n('allowed clients') . " · $count " . $this->i18n($allowed ? 'on' : 'off'),
                     'callback_data' => '/adgAllowed',
                 ]],
                 [['text' => $this->i18n('back'), 'callback_data' => '/menu']],

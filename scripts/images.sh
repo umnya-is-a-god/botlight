@@ -54,7 +54,7 @@ buildclean() {
     local base
     docker builder prune -af > /dev/null 2>&1
     base=$(sed -n 's/^IMAGE=//p' .env override.env 2> /dev/null | tr -d '\r' | tail -n 1)
-    for b in "${base:-alpine:3.24}" golang:alpine adguard/adguardhome; do
+    for b in "${base:-alpine:3.25}" golang:alpine adguard/adguardhome; do
         docker rmi "$b" > /dev/null 2>&1
     done
     true
@@ -117,7 +117,10 @@ case "$1" in
             n=${s#*:}
             img=$(name "$n")
             before=$(docker image inspect --format '{{.Id}}' "$img" 2> /dev/null)
-            [ -n "$before" ] && docker tag "$img" "$IMAGES-$n:$IMAGE_TAG-prev"
+            if [ -n "$before" ] && ! docker tag "$img" "$IMAGES-$n:$IMAGE_TAG-prev"; then
+                echo "$n: cannot preserve current image, skipped"
+                continue
+            fi
             if ! docker pull -q "$img" > /dev/null 2>&1; then
                 echo "$n: not downloaded, built here"
                 build "$svc" > /dev/null 2>&1 || echo "$n: build failed, the image stays as it was"
@@ -130,11 +133,18 @@ case "$1" in
         ;;
 
     rollback)
+        failed=0
         for s in $SERVICES; do
             n=${s#*:}
             prev="$IMAGES-$n:$IMAGE_TAG-prev"
-            docker image inspect "$prev" > /dev/null 2>&1 && docker tag "$prev" "$(name "$n")"
+            if [ -n "${2:-}" ]; then
+                [[ " $2 " == *" $n "* ]] || continue
+            else
+                docker image inspect "$prev" > /dev/null 2>&1 || continue
+            fi
+            docker tag "$prev" "$(name "$n")" || failed=1
         done
+        exit "$failed"
         ;;
 
     prune)
