@@ -85,7 +85,7 @@ trait BotMenu
         return $r;
     }
 
-    private function listening(string $service): bool
+    protected function listening(string $service): bool
     {
         $socket = @fsockopen($service, 443, $errno, $error, 1);
         if (!$socket) {
@@ -95,13 +95,28 @@ trait BotMenu
         return true;
     }
 
+    // null means setup is incomplete. Never treat a failed probe as running.
+    private function vpnStatus(): array
+    {
+        return [
+            'xray' => $this->vlessReady(),
+            'ocserv' => $this->ocDisabled() ? false : $this->ocReady($this->ocSetupHint()),
+        ];
+    }
+
+    private function serviceLight(?bool $ready): string
+    {
+        return $this->i18n(match ($ready) {
+            true => 'on', false => 'off', null => 'waiting',
+        });
+    }
+
     public function serviceStatus(): array
     {
         return [
             'time'    => time(),
             'metrics' => $this->metricsEnabled() ? $this->serverMetrics() : null,
-            'xray'    => $this->listening('xr'),
-            'ocserv'  => !$this->ocDisabled() && $this->listening('oc'),
+            ...$this->vpnStatus(),
             'adguard' => $this->adguardUp(),
             'dnstt'   => (bool) $this->ssh('pgrep dnstt', 'dnstt'),
         ];
@@ -135,11 +150,11 @@ trait BotMenu
         $hash   = $this->getHashBot();
         if ($type == false) {
             $update = $this->gitState()['behind'];
-            // what the cron loop saw a moment ago; looked at now only when
-            // the loop is not running
+            // A first/last client or new OC settings can change these two
+            // services between cron rounds. Keep the slower probes cached.
             $st     = $this->cachedStatus();
             $cronOn = $st !== null;
-            $st   ??= $this->serviceStatus();
+            $st     = $cronOn ? $this->vpnStatus() + $st : $this->serviceStatus();
             $backup = '';
             if (!empty($conf['backup'])) {
                 $b      = array_map('trim', explode('/', $conf['backup'], 2));
@@ -175,8 +190,8 @@ trait BotMenu
                 ? $this->i18n('on') . ' ' . $port
                 : $this->i18n('off') . ' ' . $this->i18n('port off');
             $status  = [
-                $this->i18n(!empty($st['xray']) ? 'on' : 'off') . ' ' . $this->i18n('xray'),
-                $this->i18n($ocEnabled && !empty($st['ocserv']) ? 'on' : 'off') . ' ' . $this->i18n('ocserv'),
+                $this->serviceLight($st['xray']) . ' ' . $this->i18n('xray'),
+                $this->serviceLight($st['ocserv']) . ' ' . $this->i18n('ocserv'),
                 $this->i18n(!empty($st['adguard']) ? 'on' : 'off') . ' ' . $this->i18n('ad_title'),
             ];
             $portcol = [

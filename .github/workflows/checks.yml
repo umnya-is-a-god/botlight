@@ -138,6 +138,11 @@ jobs:
             echo ready > /acme/.well-known/acme-challenge/check
             test "$(wget -qO- -T 5 http://ng/.well-known/acme-challenge/check)" = ready
           '
-          docker compose up -d --quiet-pull --no-build --wait --wait-timeout 120 service
+          docker compose up -d --quiet-pull --no-build --wait --wait-timeout 120 service oc
           docker compose exec -T ng nginx -t -q -c /etc/nginx/bot/nginx.conf
           docker compose exec -T up nginx -t -q -c /etc/nginx/bot/upstream.conf
+          if ! docker compose exec -T php php < tests/vpn_start_test.php; then
+            docker compose logs --tail 20 oc xr
+            sudo tail -n 25 logs/php_error || true
+            exit 1
+          fi

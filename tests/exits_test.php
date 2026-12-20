@@ -10,6 +10,7 @@ if (!function_exists('yaml_emit')) {
 
 class ExitTestBot extends Bot
 {
+    protected function listening(string $service): bool { return true; }
     public array $xr;
     public array $pacData = ['hashbot' => 'demo', 'transport' => 'Reality', 'domain' => 'vpn.example.org'];
     public array $buttons = [];
