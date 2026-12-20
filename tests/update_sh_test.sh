@@ -1,6 +1,6 @@
 #!/bin/bash
-# scripts/update.sh with docker, make, git and curl replaced by stubs that
-# log their calls: a command it does not know must not stop the containers,
+# scripts/update.sh with docker, git and curl stubs and a make wrapper
+# that logs its calls: an unknown command must not stop the containers,
 # a restart (2) must; an update (1) or images (3) with nothing new must not,
 # and asks for no backup; an update with something new asks for one before
 # the containers stop.
@@ -28,6 +28,10 @@ else
 fi
 STUB
 cat >> "$tmp/bin/make" <<'STUB'
+# Like GNU Make, fail if the updater leaves us a broken output stream.
+echo "make $*" || exit 1
+echo "make $*" >&2 || exit 1
+if [ "$1" = start ]; then exec "$TEST_MAKE" start; fi
 if [ "$1" = port-apply ] && [ -f fail-port ]; then exit 1; fi
 STUB
 cat >> "$tmp/bin/docker" <<'STUB'
@@ -50,6 +54,22 @@ called() { grep -q "$1" "$tmp/calls"; }
 # shellcheck disable=SC2317,SC2329
 not_called() { ! called "$1"; }
 
+# The old updater reads the new makefile once before re-executing itself.
+# Make 4.3 decides whether to print directory banners before reading any
+# makefile. Check recipe echoes here and exercise nested Make below.
+TEST_MAKE=$(command -v make)
+export TEST_MAKE
+cp makefile VERSION "$tmp/"
+mkdir "$tmp/config"
+touch "$tmp/scripts/migrate_data.sh" "$tmp/scripts/ports.sh" "$tmp/update/restarting"
+if ! (cd "$tmp" && PATH="$tmp/bin:$PATH" IMAGE_TAG=test IP=192.0.2.1 "$TEST_MAKE" start > /dev/full); then
+    echo 'FAIL make start during upgrade'
+    exit 1
+fi
+check 'upgrade from old updater: Compose ran' called 'docker compose .* up -d'
+rm "$tmp/update/restarting"
+: > "$tmp/calls"
+
 # the bot's side of a backup (Bot::hostBackup): answers a request, logged
 # among the calls
 while :; do
@@ -61,7 +81,8 @@ while :; do
 done &
 bot=$!
 
-PATH="$tmp/bin:$PATH" bash "$tmp/scripts/update.sh" > /dev/null 2>&1 &
+# Run the real nested "make start" after losing both SSH output streams.
+PATH="$tmp/bin:$PATH" MAKELEVEL=1 IMAGE_TAG=test IP=192.0.2.1 bash "$tmp/scripts/update.sh" > /dev/full 2>&1 &
 sleep 2
 printf 'rm -rf /' > "$tmp/update/pipe"
 sleep 3
@@ -117,6 +138,7 @@ printf '2' > "$tmp/update/pipe"
 sleep 3
 check 'restart (2): containers stopped' called 'docker compose down'
 check 'restart (2): started again' called 'make start'
+check 'restart (2): nested Make started Compose with closed output' called 'docker compose .* up -d'
 check 'restart (2): no backup' not_called 'backup sent'
 check 'restart (2): the bot told it starts for a host command' test -e "$tmp/update/restarting"
 check 'restart (2): progress becomes the final report' test "$(tail -2 "$tmp/telegram")" = \

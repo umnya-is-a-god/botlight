@@ -6,6 +6,14 @@
 # update only moves the code forward (fast-forward), it never resets or
 # cleans the folder.
 cd "$(dirname "$0")/.." || exit 1
+# The background updater can outlive the SSH session that ran make u.
+# Detach here so a re-exec by an older updater is covered too. Keep
+# explicitly redirected log files, but never write to a stale terminal.
+trap '' HUP
+exec </dev/null
+[[ -f /dev/stdout ]] || exec >/dev/null
+[[ -f /dev/stderr ]] || exec 2>/dev/null
+
 pwd=$(pwd)
 TELEGRAM_API=$(grep -m1 '^TELEGRAM_API=' "$pwd/.env" 2>/dev/null | cut -d'=' -f2- | tr -d '\r')
 case "$TELEGRAM_API" in

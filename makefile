@@ -1,3 +1,12 @@
+# During the upgrade the previous updater still calls "make start" on
+# its old SSH terminal. Silence recipe echoes and nested make banners
+# before the first $(shell ...), or a closed terminal can fail the build.
+ifeq ($(MAKECMDGOALS),start)
+ifneq ($(wildcard update/restarting),)
+MAKEFLAGS += --silent --no-print-directory
+endif
+endif
+
 -include .env
 export
 
