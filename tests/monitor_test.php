@@ -424,6 +424,8 @@ class ButtonBot extends MonitorBot
     public array $templates = [];
     public function session() {}
     public function getTemplates(string $type): array { return $this->templates; }
+    public function saveTemplates(string $type, array $t) { $this->templates = $t; }
+    public function originTemplate(string $type): array { return ['type' => $type]; }
     public function syncDeny()
     {
         foreach (['deny', 'white'] as $list) {
@@ -520,6 +522,24 @@ $v4 = $tap('/searchLogs 192.0.2.19 a 2 0');
 check('IPv4 analysis retains its original page', isset($v4['/analysisIp 2'], $v4['/searchSuspiciousIp 192.0.2.19'], $v4['/cleanLogs 192.0.2.19 1']));
 $tap('/allowIp 192.0.2.19 1');
 check('previous delete button stays usable', isset($tap('/cleanDeny')['/denyList 0 0']) && $bot->settings['deny'] === []);
+foreach (['sing', 'clash'] as $type) {
+    $name = 'Мой VPN+1.0_A-B+';
+    $bot->mockFile = '{"custom":true}';
+    $tap("/templateAdd $type");
+    $bot->input(['message' => ['document' => ['file_id' => 'file', 'file_name' => 'test.json'],
+        'caption' => $name, 'reply_to_message' => ['message_id' => 55], 'message_id' => 56] + $msg]);
+    $rows = json_decode(end($bot->calls)[1]['reply_markup'] ?? '{}', true)['inline_keyboard'] ?? [];
+    parse_str(parse_url($rows[2][0]['web_app']['url'] ?? '', PHP_URL_QUERY) ?? '', $query);
+    check("$type upload and editor link preserve spaces and plus signs",
+        ($bot->templates[$name]['custom'] ?? false) && ($query['te'] ?? null) === $name);
+    $tap("/templateCopy $type");
+    $bot->input(['message' => ['text' => 'VPN++', 'reply_to_message' => ['message_id' => 55], 'message_id' => 57] + $msg]);
+    check("$type copy accepts plus signs", ($bot->templates['VPN++']['type'] ?? null) === $type);
+    $bot->templates = [];
+}
+check('template names keep their byte limit, first character and reserved name checks',
+    $bot->validTemplateName(str_repeat('a', 23) . '+') && !$bot->validTemplateName(str_repeat('я', 12) . '+')
+    && !$bot->validTemplateName('-x') && !$bot->validTemplateName('origin') && !$bot->validTemplateName('a/b'));
 $bot->limit = 100;
 foreach (range(1, 101) as $n) {
     $bot->settings['includelist']["host$n.example"] = true;

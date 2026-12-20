@@ -243,4 +243,7 @@ $b->lateFailure = false;
 $b->restart = 0;
 check('successful restore keeps local exits', $restore() === 'ok' && $b->getPacConf()['language'] === 'ru'
     && isset($b->exitNodes($b->getXray())['node-de']));
+check('editor keeps plus and space template names distinct',
+    $b->saveTemplate('A+B', 'sing', '{"id":1}')['status'] && $b->saveTemplate('A B', 'sing', '{"id":2}')['status']
+    && $b->getTemplates('sing')['A+B']['id'] === 1 && $b->getTemplates('sing')['A B']['id'] === 2);
 done();

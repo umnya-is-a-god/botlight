@@ -618,8 +618,12 @@ DNS-over-HTTPS с IP:
         'ru' => 'IP моста',
     ],
     'send the template file:'  => [
-        'en' => 'send the template file:',
-        'ru' => 'пришлите файл шаблона (имя — в подписи к файлу):',
+        'en' => 'Send the JSON file with the template name in the caption.',
+        'ru' => 'Пришлите JSON-файл с именем шаблона в подписи.',
+    ],
+    'template name rules' => [
+        'en' => 'Start with a letter or digit. Use up to 24 bytes of letters, digits, spaces or <code>. _ + -</code>. The name <code>origin</code> is reserved.',
+        'ru' => 'Начните имя с буквы или цифры. Допустимы буквы, цифры, пробелы и <code>. _ + -</code>. Лимит — 24 байта. Имя <code>origin</code> зарезервировано.',
     ],
     'send time like 1 hour or 1 day etc'  => [
         'en' => 'send time like 1 hour or 1 day etc',
