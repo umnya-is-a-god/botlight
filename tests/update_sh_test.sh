@@ -28,6 +28,9 @@ else
 fi
 STUB
 cat >> "$tmp/bin/make" <<'STUB'
+# Like GNU Make, fail if the updater leaves us a broken output stream.
+echo "make $*" || exit 1
+echo "make $*" >&2 || exit 1
 if [ "$1" = port-apply ] && [ -f fail-port ]; then exit 1; fi
 STUB
 cat >> "$tmp/bin/docker" <<'STUB'
@@ -50,6 +53,22 @@ called() { grep -q "$1" "$tmp/calls"; }
 # shellcheck disable=SC2317,SC2329
 not_called() { ! called "$1"; }
 
+# The old updater runs the new makefile once before re-executing itself.
+# Use real nested Make and the Docker stub. Even directory banners would
+# be writes to the disconnected terminal.
+real_make=$(command -v make)
+cp makefile VERSION "$tmp/"
+mkdir "$tmp/config"
+touch "$tmp/scripts/migrate_data.sh" "$tmp/scripts/ports.sh" "$tmp/update/restarting"
+if ! (cd "$tmp" && PATH="$tmp/bin:$PATH" MAKELEVEL=1 IMAGE_TAG=test IP=192.0.2.1 "$real_make" start > make.out); then
+    echo 'FAIL make start during upgrade'
+    exit 1
+fi
+check 'upgrade from old updater: Compose ran' called 'docker compose .* up -d'
+check 'upgrade from old updater: no writes to the terminal' test ! -s "$tmp/make.out"
+rm "$tmp/update/restarting"
+: > "$tmp/calls"
+
 # the bot's side of a backup (Bot::hostBackup): answers a request, logged
 # among the calls
 while :; do
@@ -61,7 +80,8 @@ while :; do
 done &
 bot=$!
 
-PATH="$tmp/bin:$PATH" bash "$tmp/scripts/update.sh" > /dev/null 2>&1 &
+# Simulate closing SSH: writes to inherited stdout and stderr must fail.
+PATH="$tmp/bin:$PATH" bash "$tmp/scripts/update.sh" > /dev/full 2>&1 &
 sleep 2
 printf 'rm -rf /' > "$tmp/update/pipe"
 sleep 3
