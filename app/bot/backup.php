@@ -503,7 +503,7 @@ trait BotBackup
             return false;
         }
         if ($service === 'oc') {
-            $command = 'pkill ocserv; ocserv -c /etc/ocserv/ocserv.conf && sleep 1 && pgrep ocserv >/dev/null';
+            $command = 'sh /scripts/oc_service.sh restart';
         } else {
             $command = ($service === 'ng' ? self::NGINX_NG : self::NGINX_UP) . ' -s reload';
         }

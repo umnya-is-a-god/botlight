@@ -100,6 +100,16 @@ $setup->credentials['oc_camouflage'] = 'fake-link-secret';
 $setup->ocCert = false;
 check('OC explains missing TLS', str_contains($setup->ocMenu()['text'], 'TLS-сертификат'));
 $setup->ocCert = true;
+$setup->ocUsers = [];
+check('empty OpenConnect waits for its first user even with all credentials',
+    str_contains($setup->menu(return: true)[0], '🟡 OpenConnect  🟢 443')
+    && $setup->ocMenu()['data'][0][0] === ['text' => '🟡 вкл', 'callback_data' => '/ocPower stop']
+    && str_contains($setup->ocMenu()['text'], 'добавьте первого пользователя'));
+$setup->ocOff = true;
+check('empty disabled OC remains off', str_contains($setup->menu(return: true)[0], '🔴 OpenConnect  🔴 выключено')
+    && $setup->ocMenu()['data'][0][0]['text'] === '🔴 выкл');
+$setup->ocOff = false;
+$setup->ocUsers = ['test'];
 $setup->listeners['oc'] = false;
 check('OC failure keeps the stop action', str_contains($setup->menu(return: true)[0], '🔴 OpenConnect  🟢 443')
     && $setup->ocMenu()['data'][0][0] === ['text' => '🔴 вкл · не отвечает', 'callback_data' => '/ocPower stop']);

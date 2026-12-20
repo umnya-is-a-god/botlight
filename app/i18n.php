@@ -215,6 +215,7 @@ $i = [
     'oc secret needed' => ['en' => 'Set the link secret.', 'ru' => 'Задайте секретное слово для ссылки.'],
     'oc domain needed' => ['en' => 'Set the main domain in Settings.', 'ru' => 'Укажите основной домен в настройках.'],
     'oc cert needed' => ['en' => 'OpenConnect needs a TLS certificate.', 'ru' => 'Для OpenConnect нужен TLS-сертификат.'],
+    'oc first user' => ['en' => 'Add the first user to start OpenConnect.', 'ru' => 'Для запуска OpenConnect добавьте первого пользователя.'],
     'oc unavailable' => ['en' => 'not responding', 'ru' => 'не отвечает'],
     'backup'  => [
         'en' => 'auto backup',
