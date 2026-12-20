@@ -20,13 +20,13 @@ trait BotSubscription
     public function validTemplateName($name): bool
     {
         return is_string($name) && $name !== 'origin' && strlen($name) <= 24
-            && (bool) preg_match('~^[\p{L}\p{N}][\p{L}\p{N} ._-]*$~uD', $name);
+            && (bool) preg_match('~^[\p{L}\p{N}][\p{L}\p{N} ._+-]*$~uD', $name);
     }
 
     public function addTemplate($n, $type)
     {
         if (!$this->validTemplateName($name = trim((string) $this->input['caption']))) {
-            $this->send($this->input['chat'], 'name in the file caption: up to 24 bytes, letters, digits, space . _ -, not "origin"');
+            $this->send($this->input['chat'], $this->i18n('send the template file:') . "\n" . $this->i18n('template name rules'));
             return;
         }
         $f = $this->downloadInput(1048576);
@@ -110,7 +110,7 @@ trait BotSubscription
     public function copyTemplate($name, $type)
     {
         if (!$this->validTemplateName($name = trim((string) $name))) {
-            $this->send($this->input['chat'], 'name: up to 24 bytes, letters, digits, space . _ -, not "origin"');
+            $this->send($this->input['chat'], $this->i18n('template name rules'));
             return $this->templates($type);
         }
         $t = $this->getTemplates($type);

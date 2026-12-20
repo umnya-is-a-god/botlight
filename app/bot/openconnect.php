@@ -53,21 +53,17 @@ trait BotOpenconnect
         if ($this->ocDisabled()) {
             return true;
         }
-        $this->ssh('pkill ocserv', 'oc');
-        if ($this->secret('ocserv') !== '' && !empty($this->getHashSubdomain('oc'))) {
-            $start = $this->sshRun('ocserv -c /etc/ocserv/ocserv.conf', 'oc');
-            $running = $this->sshRun('sleep 1; pgrep ocserv > /dev/null', 'oc')['rc'];
-            if ($this->restoring && ($start['rc'] !== 0 || $running !== 0)) {
-                throw new RuntimeException('OpenConnect startup unconfirmed');
+        $action = $this->secret('ocserv') !== '' && !empty($this->getHashSubdomain('oc')) ? 'restart' : 'stop';
+        $rc = $this->sshRun("sh /scripts/oc_service.sh $action", 'oc')['rc'];
+        if ($this->restoring && $rc !== 0) {
+            throw new RuntimeException('OpenConnect startup unconfirmed');
+        }
+        if ($rc === 1 && $action === 'restart') {
+            if ($this->rollbackConfig(BOT_DATA . '/ocserv/ocserv.conf')) {
+                $this->ssh('sh /scripts/oc_service.sh restart', 'oc');
             }
-            if ($running === 1 && is_file('/certs/cert_public')) {
-                // it does not start with the new config: the previous one back
-                if ($this->rollbackConfig(BOT_DATA . '/ocserv/ocserv.conf')) {
-                    $this->ssh('ocserv -c /etc/ocserv/ocserv.conf', 'oc');
-                }
-                $this->configRejected('ocserv.conf', 'ocserv did not start with the new config, the previous one is back');
-                return false;
-            }
+            $this->configRejected('ocserv.conf', 'ocserv did not start with the new config, the previous one is back');
+            return false;
         }
         return true;
     }
@@ -97,7 +93,7 @@ trait BotOpenconnect
             if (is_file($pending) && !is_link($pending) && $this->applyPendingOcserv(bot_read($pending))) {
                 return;
             }
-            $this->ssh('occtl reload', 'oc');
+            $this->ssh('sh /scripts/oc_service.sh reload', 'oc');
         });
     }
 
@@ -188,7 +184,7 @@ trait BotOpenconnect
 
     // The container can be enabled before the VPN has login settings.
     // Only the name of the missing setting is used in the UI.
-    private function ocSetupHint(): string
+    private function ocSetupHint(?array $clients = null): string
     {
         $password = $this->secret('ocserv') !== '';
         $needsSecret = $this->secret('oc_camouflage') === ''
@@ -202,7 +198,10 @@ trait BotOpenconnect
         if (!$this->ocHasCertificate()) {
             return 'oc cert needed';
         }
-        return $needsSecret ? 'oc secret needed' : '';
+        if ($needsSecret) {
+            return 'oc secret needed';
+        }
+        return ($clients ?? $this->getClientsOc()) ? '' : 'oc first user';
     }
 
     private function ocReady(string $hint): ?bool
@@ -270,7 +269,8 @@ trait BotOpenconnect
         $domain = $this->getDomain();
         $text[] = $this->i18n('Menu') . ' -> ' . $this->i18n('ocserv');
         $disabled ??= $this->ocDisabled();
-        $hint = $this->ocSetupHint();
+        $users = $this->getClientsOc();
+        $hint = $this->ocSetupHint($users);
         if ($hint !== '') {
             $text[] = $this->i18n($hint);
         }
@@ -328,7 +328,7 @@ trait BotOpenconnect
             ],
             $this->secretsButton('ocserv'),
         ];
-        [$clients, $nav] = $this->menuPage($this->getClientsOc(), $page, 44, '/ocPage');
+        [$clients, $nav] = $this->menuPage($users, $page, 44, '/ocPage');
         $st      = $this->ocTrafficState();
         foreach ($clients as $k => $v) {
             // the traffic next to the name, as in the Xray list
@@ -647,9 +647,10 @@ trait BotOpenconnect
     public function ocPasswd(array $set = [], array $delete = [])
     {
         $f = BOT_DATA . '/ocserv/ocserv.passwd';
-        bot_lock($f, function () use ($f, $set, $delete) {
+        $changed = bot_lock($f, function () use ($f, $set, $delete) {
+            $before = bot_read($f);
             $lines = [];
-            foreach (explode("\n", bot_read($f)) as $l) {
+            foreach (explode("\n", $before) as $l) {
                 if (($l = trim($l)) !== '') {
                     $lines[explode(':', $l)[0]] = $l;
                 }
@@ -662,19 +663,32 @@ trait BotOpenconnect
                 $salt  = strtr(substr(base64_encode(random_bytes(12)), 0, 16), '+', '.');
                 $lines[$u] = "$u:" . ($group !== '' ? $group : '*') . ':' . crypt((string) $p, '$5$' . $salt . '$');
             }
-            bot_write($f, $lines ? implode("\n", $lines) . "\n" : '');
+            $after = $lines ? implode("\n", $lines) . "\n" : '';
+            bot_write($f, $after);
+            return (bool) $this->ocUserNames($before) !== (bool) $this->ocUserNames($after);
         });
+        // Only the first addition and last deletion affect the listener.
+        // Other edits must not disconnect users already online.
+        if ($changed && !$this->ocDisabled()) {
+            $action = $this->ocHasCertificate() ? 'sync' : 'stop';
+            $this->ssh("sh /scripts/oc_service.sh $action", 'oc');
+            $this->setUpstreamDomainOcserv($this->getPacConf()['domain'] ?? '');
+        }
+    }
+
+    private function ocUserNames(string $records): array
+    {
+        preg_match_all('~^([^:#\s]+):[^:\r\n]*:\S~m', $records, $users);
+        return $users[1];
     }
 
     public function getClientsOc()
     {
-        $users = array_filter(explode("\n", bot_read(BOT_DATA . '/ocserv/ocserv.passwd')), fn ($e) => !empty($e));
-        return array_map(fn($e) => explode(':', $e)[0], $users);
+        return $this->ocUserNames(bot_read(BOT_DATA . '/ocserv/ocserv.passwd'));
     }
 
     public function addocus($user)
     {
-        // ocserv.passwd is "user:hash" lines
         if (!preg_match('~^[A-Za-z0-9._@-]{1,64}$~D', $user = trim((string) $user))) {
             $this->send($this->input['chat'], 'wrong name: A-Z a-z 0-9 . _ @ -');
             return;
@@ -692,7 +706,7 @@ trait BotOpenconnect
         if ($domain && !$this->validHost($domain)) {
             return;
         }
-        if ($this->ocDisabled()) {
+        if ($this->ocDisabled() || ($domain && !$this->getClientsOc())) {
             $domain = '';
         }
         $sub   = $this->getHashSubdomain('oc');

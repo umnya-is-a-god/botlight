@@ -34,5 +34,5 @@ if command -v ip6tables > /dev/null 2>&1; then
     ip6tables -F INPUT 2> /dev/null
     ip6tables -A INPUT -i vpns+ -p tcp --dport 22 -j DROP 2> /dev/null
 fi
-ocserv -c /etc/ocserv/ocserv.conf
+sh /scripts/oc_service.sh sync || echo "OpenConnect startup failed" >&2
 tail -f /dev/null
