@@ -45,7 +45,7 @@
         ],
         "auto-route": true,
         "auto-detect-interface": true,
-        "strict-route": false
+        "strict-route": true
     },
     "hosts": {
         "~domain~": "~ip~"
