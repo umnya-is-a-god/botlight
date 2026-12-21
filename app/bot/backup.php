@@ -371,11 +371,17 @@ trait BotBackup
         return $xr;
     }
 
+    private function restoreRoutes(array $json): bool
+    {
+        return !empty($json['xray']) || isset($json['pac']['warplist']) || isset($json['pac']['warp_mode'])
+            || isset($json['pac']['ruleSnapshots']);
+    }
+
     // Test the user-supplied configs before changing any active file.
     // Tests run again on commit, including the generated nginx configs.
     protected function checkRestore(array $json): void
     {
-        if (!empty($json['xray']) || isset($json['pac']['warplist']) || isset($json['pac']['warp_mode'])) {
+        if ($this->restoreRoutes($json)) {
             $xr = $this->xrayNormalize($this->restoredXray($json), $json['pac']);
             $this->applyConfig(BOT_DATA . '/xray/xray.json', json_encode($xr, JSON_THROW_ON_ERROR), 'xr', self::XRAY_TEST, checkOnly: true);
         }
@@ -443,6 +449,14 @@ trait BotBackup
                     return 'restore rejected';
                 }
                 unset($json['oc'], $json['ocu']);
+            }
+            if (!empty($json['pac'])) {
+                $list = $json['pac']['rulessetlist'] ?? [];
+                $this->checkCards($list);
+                $this->checkRuleCache($list, $json['pac']['ruleSnapshots'] ?? []);
+                if ($this->forcedCards($this->getPacConf()['rulessetlist'] ?? [])) {
+                    $json['pac']['ruleSnapshots'] ??= [];
+                }
             }
             $this->checkRestore($json);
         } catch (Throwable $e) {
@@ -536,7 +550,7 @@ trait BotBackup
             $this->startAd();
         }
         // xray
-        if (!empty($json['xray']) || isset($json['pac']['warplist']) || isset($json['pac']['warp_mode'])) {
+        if ($this->restoreRoutes($json)) {
             $out[] = 'update xray';
             $this->update($this->input['chat'], $this->input['message_id'], implode("\n", $out));
             if (!$this->xrayUpdateRules($this->restoredXray($json))) {

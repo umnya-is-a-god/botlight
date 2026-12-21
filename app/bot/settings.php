@@ -10,6 +10,9 @@ trait BotSettings
     public function exportPac(): array
     {
         $pac = $this->getPacConf();
+        if ($this->forcedCards($pac['rulessetlist'] ?? [])) {
+            $pac['ruleSnapshots'] = $this->ruleCache();
+        }
         foreach ($this->secrets() as $k => $v) {
             if ($k === 'reality_privateKey') {
                 $pac['reality']['privateKey'] = $v;
@@ -32,6 +35,11 @@ trait BotSettings
     // a backup's settings (or the old pac.json) into their places
     public function importPac(array $pac)
     {
+        if (isset($pac['ruleSnapshots'])) {
+            $this->checkRuleCache($pac['rulessetlist'] ?? [], $pac['ruleSnapshots']);
+            $this->saveRuleCache($pac['ruleSnapshots']);
+            unset($pac['ruleSnapshots']);
+        }
         foreach (['sing', 'clash'] as $type) {
             if (isset($pac["{$type}templates"])) {
                 $this->saveTemplates($type, is_array($pac["{$type}templates"]) ? $pac["{$type}templates"] : []);

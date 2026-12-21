@@ -1,0 +1,258 @@
+<?php
+require __DIR__ . '/lib.php';
+define('BOT_DATA', sys_get_temp_dir() . '/rules-' . bin2hex(random_bytes(6)));
+mkdir(BOT_DATA, 0700);
+mkdir(BOT_DATA . '/web');
+mkdir(BOT_DATA . '/xray');
+register_shutdown_function(function () {
+    $tree = new RecursiveDirectoryIterator(BOT_DATA, FilesystemIterator::SKIP_DOTS);
+    foreach (new RecursiveIteratorIterator($tree, RecursiveIteratorIterator::CHILD_FIRST) as $entry) {
+        $entry->isDir() ? rmdir($entry->getPathname()) : unlink($entry->getPathname());
+    }
+    rmdir(BOT_DATA);
+});
+require __DIR__ . '/../app/storage.php';
+require __DIR__ . '/../app/bot.php';
+require __DIR__ . '/../app/i18n.php';
+if (!function_exists('yaml_emit')) {
+    function yaml_emit($value) { return json_encode($value); }
+}
+
+class RulesTestBot extends Bot
+{
+    public array $xr;
+    public array $buttons = [];
+    public int $calls = 0;
+    public int $starts = 0;
+    public bool $fail = false;
+    public bool $reject = false;
+    public string $csv = '';
+    public function downloadInput(int $max): ?string { return $this->csv; }
+    public function writeWebSecrets() {}
+    public function writeWarpKey() {}
+    public function setUpstreamDomainOcserv($domain) {}
+    public function cloakNginx($reload = true) {}
+    public function sshRun($cmd, $service, $wait = true, $log = '/dev/null'): array { return ['rc' => 0]; }
+    public function config(): array { return ['admin' => [1, 2]]; }
+    public function getXray() { return $this->xr; }
+    public function originTemplate(string $type): array { return bot_read_json(__DIR__ . "/../config/$type.json"); }
+    public function restartXray($c, $norestart = false, $rename = null)
+    {
+        if ($this->reject) {
+            return false;
+        }
+        $this->xr = $this->xrayNormalize($c);
+        $this->starts++;
+        return true;
+    }
+    protected function fetchRuleSet(array $links): array
+    {
+        $this->calls++;
+        if ($this->fail) {
+            throw new RuntimeException('provider unavailable');
+        }
+        $files = ['srs' => base64_encode('SRS-test'), 'mrs' => base64_encode("\x28\xb5\x2f\xfd-test")];
+        return ['files' => array_intersect_key($files, $links), 'behavior' => 'domain',
+            'matches' => ['domain' => ['domain:example.org', 'full:www.example.net', 'regexp:^video[0-9]+\.example$'],
+                'ip' => ['2001:db8:1::/48']]];
+    }
+    public function request($method, $data, $json_header = 0)
+    {
+        $rows = json_decode($data['reply_markup'] ?? '{}', true)['inline_keyboard'] ?? [];
+        if ($rows) {
+            $this->buttons = array_column(array_merge(...$rows), 'text', 'callback_data');
+            foreach ($this->buttons as $command => $label) {
+                if (strlen($command) > 64 || $label === '' || count($this->buttons) > 100) {
+                    throw new RuntimeException('Broken inline keyboard');
+                }
+            }
+        }
+        return ['ok' => true, 'result' => ['message_id' => 51]];
+    }
+    public function tap(string $action, string $arg = ''): string
+    {
+        foreach ($this->buttons as $command => $label) {
+            if (preg_match('~^/rs ' . $action . ' [0-9a-f]{10}' . ($arg === '' ? '' : " $arg") . '$~D', $command)) {
+                $this->input['callback'] = $command;
+                $this->action();
+                return $command;
+            }
+        }
+        throw new RuntimeException("Missing $action $arg " . json_encode($this->buttons));
+    }
+    public function respond(string $text): void
+    {
+        $reply = $_SESSION['reply'][51];
+        unset($_SESSION['reply'][51]);
+        $this->{$reply['callback']}($text, ...$reply['args']);
+    }
+    public function profile(string $type, string $id): array
+    {
+        $_GET = ['s' => $id, 't' => $type];
+        ob_start();
+        $this->subscription();
+        $body = ob_get_clean();
+        return $type === 'cl' && function_exists('yaml_parse') ? yaml_parse($body) : json_decode($body, true, 512, JSON_THROW_ON_ERROR);
+    }
+}
+
+ob_start();
+bot_write_json(BOT_DATA . '/pac.json', ['hashbot' => 'test', 'domain' => 'vpn.example.org', 'letsencrypt' => 'letsencrypt']);
+$b = new RulesTestBot('', $i);
+$b->ip = '192.0.2.10';
+$b->input = ['from' => 1, 'chat' => 1, 'message_id' => 9, 'message' => '', 'callback' => '/include rulessetlist'];
+$xr = bot_read_json(__DIR__ . '/../config/xray.json');
+$uid = $b->uuid();
+$xr['inbounds'][0]['settings']['clients'][] = ['email' => 'client', 'id' => $uid, 'serverExit' => 'warp'];
+$xr['outbounds'][] = $b->parseExit('DE', 'vless://' . $b->uuid() . '@exit.example.net:443?security=tls&type=ws');
+$xr['exitRules'] = ['special.example.org' => 'direct'];
+$xr['exitDefault'] = 'node-DE';
+$b->xr = $xr;
+$m = 'https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/youtube.mrs';
+$s = 'https://github.com/MetaCubeX/meta-rules-dat/raw/refs/heads/sing/geo/geosite/youtube.srs';
+$b->action();
+$b->respond('YouTube');
+$b->respond($s);
+$b->tap('step', 'target');
+$b->tap('choose', 'node-DE');
+$b->tap('interval', '6h');
+$b->tap('save');
+$list = fn() => $b->getPacConf()['rulessetlist'];
+$id = array_key_first($list());
+check('single SRS card', $list()[$id]['links'] === ['srs' => $s] && $b->calls === 1 && $b->starts === 1);
+check('no synthetic mrs', !isset($b->profile('cl', $uid)['rule-providers']['YouTube-node-DE']));
+$b->tap('open');
+$b->tap('field', 'mrs');
+$b->respond($m);
+$b->tap('save');
+check('second link preserves first', $list()[$id]['links']['srs'] === $s && $list()[$id]['links']['mrs'] === $m);
+check('unchanged matches need no restart', $b->calls === 2 && $b->starts === 1);
+$rules = $b->xr['routing']['rules'];
+check('explicit > card > user > default', array_column(array_slice($rules, -5), 'outboundTag') === [
+    'direct', 'node-DE', 'node-DE', 'warp', 'node-DE',
+] && $rules[3]['domain'][2] === 'regexp:^video[0-9]+\.example$' && $rules[4]['ip'] === ['2001:db8:1::/48']);
+foreach (['si', 'cl'] as $type) {
+    $profile = $b->profile($type, $uid);
+    $name = 'YouTube-node-DE';
+    $urls = $type === 'si' ? array_column($profile['route']['rule_set'], 'url', 'tag')
+        : array_map(fn($p) => $p['url'] ?? '', $profile['rule-providers']);
+    $params = json_decode(base64_decode(strtr(basename($urls[$name]), '-_', '+/')), true);
+    check("$type only alias and authenticated list URL", $params === ['t' => $type, 's' => $uid, 'r' => "ruleset.$id"]
+        && !str_contains(json_encode($profile), 'exit.example.net'));
+    $_GET = $params;
+    ob_start();
+    $b->subscription();
+    check("$type serves approved snapshot", str_ends_with(ob_get_clean(), '-test'));
+}
+$happ = function ($uid) use ($b) {
+    $link = $b->happProfile($b->getPacConf(), $uid);
+    return json_decode(base64_decode(substr($link, strlen('happ://routing/onadd/'))), true, 10, JSON_THROW_ON_ERROR);
+};
+$_GET['cdn'] = 'untrusted.example';
+$p = $happ($uid);
+$doh = "https://vpn.example.org/dns-querytest/$uid";
+check('Happ de-duplicates S+M and defaults to DIRECT', $p['ProxySites'] === ['geosite:youtube'] && $p['GlobalProxy'] === 'false');
+check('Happ pinned DoH for both routes, never taken from request', $p['RemoteDNSDomain'] === $doh
+    && $p['DomesticDNSDomain'] === $doh && $p['DnsHosts']['vpn.example.org'] === $b->ip
+    && !str_contains(json_encode($happ($b->uuid())), $uid));
+$manual = 'happ://routing/add/' . base64_encode('{"Name":"My","ProxySites":["custom"]}');
+check('upgrade preserves manual profile', str_starts_with($b->happProfile(['happrouting' => $manual], $uid), 'happ://routing/add/'));
+$b->setHappRouting($manual);
+$b->happRouting('auto');
+check('manual profile retained while auto is active', $b->getPacConf()['happrouting'] === $manual && $happ($uid) === $p);
+$b->happRouting('manual');
+check('return to manual', $b->happProfile($b->getPacConf(), $uid) === $b->happRoutingLink($manual));
+$b->happRouting('off');
+check('explicit off', $b->happProfile($b->getPacConf(), $uid) === 'happ://routing/off');
+$b->happRouting('auto');
+$backup = $b->exportPac();
+check('snapshot in backup, credentials absent', isset($backup['ruleSnapshots'][$id]) && !str_contains(json_encode($backup), 'exit.example.net'));
+$b->xtlsrulesset();
+$b->input['from'] = 2;
+$b->tap('toggle');
+check('secondary admin cannot disable server rules', $list()[$id]['enabled']);
+$b->input['from'] = 1;
+$b->reject = true;
+$b->tap('toggle');
+check('rejected Xray candidate does not change subscription', $list()[$id]['enabled'] && $happ($uid) === $p);
+$b->reject = false;
+$token = $b->tap('toggle');
+$b->input['callback'] = $token;
+$b->action();
+check('repeated callback cannot invert toggle', !$list()[$id]['enabled'] && empty($happ($uid)['ProxySites'])
+    && $b->ruleBinary($b->getPacConf(), $id, 'srs') === null);
+check('disabled cards still reserve the exit', $b->exitInUse(['outbounds'=>[]], 'node-DE'));
+$b->tap('toggle');
+$cache = BOT_DATA . '/web/rulesets.json';
+$stale = bot_read_json($cache);
+$stale[$id]['updated'] = 0;
+bot_write_json($cache, $stale);
+$b->fail = true;
+$b->refreshRuleSets();
+check('network failure retains verified data and backs off', bot_read_json($cache) === $stale && $b->getState()['ruleRetry'][$id] > time());
+$b->fail = false;
+$b->updateState(fn() => []);
+$b->refreshRuleSets();
+check('successful refresh', bot_read_json($cache)[$id]['updated'] > 0);
+$b->tap('open');
+$b->tap('unlink', 'mrs');
+$b->tap('save');
+check('remove one link', $list()[$id]['links'] === ['srs' => $s]);
+$b->tap('open');
+$b->tap('remove');
+check('delete clears routing and snapshot', !$list() && !bot_read_json($cache) && !$b->exitInUse(bot_read_json(__DIR__ . '/../config/xray.json'), 'node-DE'));
+$b->csv = "card;1;YouTube;proxy;86400;domain;$s;$m\ndirect:86400:https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@sing/geo/geoip/ru.srs;1";
+$b->importListFile('', 'rulessetlist');
+check('old and new CSV in one file', count($list()) === 2 && $happ($uid)['DirectIp'] === ['geoip:ru']);
+$b->csv = "card;1;bad;warp;86400;domain;http://localhost/bad.srs;";
+$b->importListFile('', 'rulessetlist');
+check('invalid upload keeps prior list', count($list()) === 2);
+$prior = $b->getPacConf();
+$fetches = $b->calls;
+$b->applyBackup(['pac' => $backup], true);
+check('offline restore loads matching snapshot and re-applies Xray', $b->calls === $fetches && $list() === $backup['rulessetlist']
+    && $b->ruleBinary($b->getPacConf(), $id, 'srs') === 'SRS-test'
+    && in_array("$id-domain", array_column($b->xr['routing']['rules'], 'ruleTag'), true));
+$bad = $backup;
+unset($bad['ruleSnapshots']);
+try {
+    $b->applyBackup(['pac' => $bad], true);
+    check('missing snapshot rejected', false);
+} catch (RuntimeException $e) {
+    check('missing snapshot rejected before writes', $e->getMessage() === 'restore rejected' && $list() === $backup['rulessetlist']);
+}
+$b->applyBackup(['pac' => $prior], true);
+check('restore without forced cards removes their routes', !in_array("$id-domain", array_column($b->xr['routing']['rules'], 'ruleTag'), true)
+    && !bot_read_json($cache));
+$b->deleteYes('rulessetlist');
+$b->ruleName('Video');
+$b->respond($s . "\n" . $m);
+$b->tap('choose', 'proxy');
+$b->tap('field', 'seconds');
+$b->respond('90m');
+$b->tap('save');
+$both = $list();
+$entry = reset($both);
+check('both links in one message with a custom interval', $entry['seconds'] === 5400 && count($entry['links']) === 2);
+check('normal PROXY uses original providers with no downloads or restart', $b->calls === $fetches
+    && $b->profile('cl', $uid)['rule-providers']['Video']['url'] === $m);
+$providers = $b->addClashRuleSet(['rule-providers' => ['Video' => ['url' => 'custom']], 'rules' => [], 'add-rule-providers' => true]);
+$sing = $b->addRuleSet(['rules' => [['outbound' => 'proxy', 'addruleset' => true]], 'rule_set' => [['tag' => 'Video']]]);
+check('custom template names are preserved', $providers['rule-providers']['Video']['url'] === 'custom'
+    && $providers['rule-providers']['rs-Video.2']['url'] === $m && $sing['rule_set'][1]['tag'] === 'rs-Video.2');
+$b->tap('open');
+$b->tap('field', 'name');
+$b->respond('New name');
+$b->tap('step', 'exit');
+$b->tap('choose', 'direct');
+$b->tap('save');
+$rows = $list();
+$entry = reset($rows);
+check('rename and client-only DIRECT', $entry['name'] === 'New name' && $happ($uid)['DirectSites'] === ['geosite:youtube']
+    && !isset($happ($uid)['ProxySites']));
+$b->tap('open');
+$b->tap('step', 'exit');
+$b->tap('choose', 'block');
+$b->tap('save');
+check('client-only BLOCK', $happ($uid)['BlockSites'] === ['geosite:youtube']);
+done();

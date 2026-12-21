@@ -521,6 +521,19 @@ trait BotSubscription
         $included = array_filter($pac['includelist'] ?? []);
         $destinations = $included + $routes;
         $requested = is_string($_GET['r'] ?? null) ? $_GET['r'] : '';
+        if (str_starts_with($requested, 'ruleset.')) {
+            $id = substr($requested, 8);
+            $format = $type === 'sing' ? 'srs' : 'mrs';
+            $file = $this->ruleBinary($pac, $id, $format);
+            if ($file === null) {
+                http_response_code(404);
+                return;
+            }
+            header('Content-Type: application/octet-stream');
+            header('Cache-Control: private, no-store');
+            echo $file;
+            return;
+        }
         if (preg_match('/^(exit\.[a-f0-9]{16}\.)([A-Za-z0-9_.-]+)$/D', $requested, $match)) {
             [$source, $sets] = $this->exitProviders($routes, $included);
             $name = isset($sets[$match[2]]) ? $match[2] : 'empty';
@@ -728,7 +741,7 @@ trait BotSubscription
 
         switch ($_GET['t']) {
             case 'si':
-                $c['route'] = $this->addRuleSet($c['route']);
+                $c['route'] = $this->addRuleSet($c['route'], $uid, $domain);
                 $c['route'] = $this->createRuleSet($c['route'], $uid, $domain);
                 $c          = $this->singHttpClients($c);
                 $c          = $this->singRuleDns($c, $domain);
@@ -745,7 +758,7 @@ trait BotSubscription
                 }
                 break;
             case 'cl':
-                $c = $this->addClashRuleSet($c);
+                $c = $this->addClashRuleSet($c, $uid, $domain);
                 if (!empty($c['rules'])) {
                     $c = $this->clashRules($c, $uid, $domain);
                     if (count($c['rules']) == 1) {
@@ -775,88 +788,6 @@ trait BotSubscription
         echo json_encode($c, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
     }
 
-    /**
-     * Subscription for Happ: the user's vless link (base64 list, as Xray
-     * clients expect) and, when set in the Xray menu, a routing profile in
-     * the "routing" header (https://www.happ.su/main/dev-docs/routing).
-     * ?r=hp redirects to happ://add/<this subscription>.
-     */
-    public function happSubscription()
-    {
-        $pac = $this->getPacConf();
-        $xr  = $this->getXray();
-        $sid = is_string($_GET['s'] ?? null) ? $_GET['s'] : '';
-        $i   = null;
-        foreach ($xr['inbounds'][0]['settings']['clients'] as $k => $v) {
-            if ($sid !== '' && hash_equals((string) $v['id'], $sid)) {
-                $i = empty($v['off']) ? $k : null;
-                break;
-            }
-        }
-        if ($i === null) {
-            header('500', true, 500);
-            exit;
-        }
-        if (($_GET['r'] ?? '') === 'hp') {
-            $scheme = empty($this->nginxGetTypeCert()) ? 'http' : 'https';
-            $domain = $this->requestDomain($pac);
-            header("Location: happ://add/$scheme://$domain/pac{$this->getHashBot()}?t=hp&s=$sid");
-            exit;
-        }
-        if ($routing = $this->happRoutingLink($pac['happrouting'] ?? '')) {
-            header("routing: $routing");
-        }
-        header('Content-Type: text/plain');
-        echo base64_encode($this->linkXray($i) . "\n");
-    }
-
-    // happ://routing/add|onadd/<base64 of a JSON object>
-    public function validHappRouting($link): bool
-    {
-        if (!is_string($link) || !preg_match('~^happ://routing/(?:on)?add/([A-Za-z0-9+/_-]+={0,2})$~D', $link, $m)) {
-            return false;
-        }
-        $json = json_decode((string) base64_decode(strtr($m[1], '-_', '+/'), true), true);
-        return is_array($json) && !array_is_list($json);
-    }
-
-    /**
-     * The routing link as Happ gets it: the profile is always named
-     * "MYrouting", so a new link replaces the same profile in Happ (Happ
-     * overwrites a profile with the same name) instead of adding another.
-     */
-    public function happRoutingLink($link): string
-    {
-        if (!$this->validHappRouting($link)) {
-            return '';
-        }
-        preg_match('~^happ://routing/((?:on)?add)/(.+)$~D', $link, $m);
-        $json = json_decode(base64_decode(strtr($m[2], '-_', '+/')), true);
-        $json['Name'] = 'MYrouting';
-        return "happ://routing/{$m[1]}/" . base64_encode(json_encode($json, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
-    }
-
-    public function happRouting()
-    {
-        $this->prompt($this->i18n('prompt happ routing'), 'happ://routing/onadd/...', 'setHappRouting');
-    }
-
-    public function setHappRouting($text)
-    {
-        $text = trim((string) $text);
-        $pac  = $this->getPacConf();
-        if ($text === '-' || $text === '') {
-            unset($pac['happrouting']);
-        } elseif ($this->validHappRouting($text)) {
-            $pac['happrouting'] = $text;
-        } else {
-            $this->send($this->input['chat'], 'wrong link: happ://routing/onadd/ or happ://routing/add/ followed by base64 JSON');
-            return $this->routes();
-        }
-        $this->setPacConf($pac);
-        $this->routes();
-    }
-
     // Split only the prefix. Ports and colons in the URL belong to the URL.
     private function parseRuleSetKey(string $key): ?array
     {
@@ -867,15 +798,65 @@ trait BotSubscription
         return [$m[1], strtolower($m[2] ?: 'domain'), $m[3], $m[4], strtolower(pathinfo($path, PATHINFO_EXTENSION))];
     }
 
-    public function addClashRuleSet($c)
+    public function ruleBinary(array $pac, string $id, string $format): ?string
+    {
+        $card = $pac['rulessetlist'][$id] ?? null;
+        if (!is_array($card) || empty($card['enabled']) || !$this->serverTarget($card['target'])
+            || !isset($card['links'][$format])) {
+            return null;
+        }
+        $entry = $this->ruleCache()[$id] ?? [];
+        if (($entry['key'] ?? '') !== $this->sourceKey($card)) {
+            return null;
+        }
+        return base64_decode($entry['files'][$format] ?? '', true) ?: null;
+    }
+
+    private function clientRuleSets(array $pac, string $format, string $uid, string $domain, array $reserved): Generator
+    {
+        $cache = null;
+        $used = array_fill_keys([...$reserved, 'pac', 'block', 'warp', 'WARP', 'server-direct', 'tun0guard', 'pcgate'], true);
+        foreach ($pac['rulessetlist'] ?? [] as $id => $entry) {
+            if (!is_array($entry)) {
+                $set = $this->parseRuleSetKey($id);
+                if ($entry && $set && ($format === 'srs' ? $set[4] === 'srs' : in_array($set[4], ['mrs', 'yaml', 'yml'], true))) {
+                    yield ($format === 'srs' ? $id : $set[3]) => $set;
+                }
+                continue;
+            }
+            if (empty($entry['enabled']) || !isset($entry['links'][$format])) {
+                continue;
+            }
+            $type = $entry['target'];
+            $name = $entry['name'];
+            $behavior = $entry['behavior'];
+            $url = $entry['links'][$format];
+            if ($this->serverTarget($type)) {
+                // Both formats are served from the same tested snapshot.
+                $cache ??= $this->ruleCache();
+                $behavior = $cache[$id]['behavior'] ?? $behavior;
+                $url = $this->subLink('https', $domain, $format === 'srs' ? 'si' : 'cl', $uid, "ruleset.$id");
+                $name .= '-' . ($type === 'warp' ? 'WARP' : $type);
+                $type = 'proxy';
+            }
+            if ($type === 'proxy' && $format === 'srs') {
+                $type = ($pac['outbound'] ?? '') ?: 'proxy';
+            }
+            $tag = preg_match('/^[0-9]+$/D', $name) ? "rs-$name" : $name;
+            for ($n = 2; isset($used[$tag]) || str_starts_with($tag, 'node-'); $n++) {
+                $tag = "rs-$name.$n";
+            }
+            $used[$tag] = true;
+            yield $tag => [$type, $behavior, (string) $entry['seconds'], $url, $format];
+        }
+    }
+
+    public function addClashRuleSet($c, string $uid = '', string $domain = '')
     {
         $p = $this->getPacConf();
         if (!empty($c['add-rule-providers'])) {
-            foreach (array_keys(array_filter($p['rulessetlist'] ?? [])) as $key) {
-                $set = $this->parseRuleSetKey($key);
-                if (!$set || !in_array($set[4], ['mrs', 'yaml', 'yml'], true)) {
-                    continue;
-                }
+            $reserved = array_merge(array_keys($c['rule-providers'] ?? []), array_column($c['rules'] ?? [], 'name'));
+            foreach ($this->clientRuleSets($p, 'mrs', $uid, $domain, $reserved) as $name => $set) {
                 [$type, $behavior, $time, $url, $format] = $set;
                 if (!preg_match('/^(\d+)([smhd]?)$/D', $time, $interval) || (int) $interval[1] < 1) {
                     continue;
@@ -886,7 +867,7 @@ trait BotSubscription
                     'direct', 'proxy', 'reject-drop' => strtoupper($type),
                     default => $type,
                 };
-                $c['rule-providers'][$url] = [
+                $c['rule-providers'][$name] = [
                     'type'     => 'http',
                     'url'      => $url,
                     'interval' => $seconds,
@@ -894,7 +875,7 @@ trait BotSubscription
                     'format'   => $format === 'mrs' ? 'mrs' : 'yaml',
                 ];
                 $at = in_array($target, ['REJECT', 'REJECT-DROP'], true) ? 0 : max(0, count($c['rules']) - 1);
-                array_splice($c['rules'], $at, 0, [['RULE-SET', $url, $target]]);
+                array_splice($c['rules'], $at, 0, [['RULE-SET', $name, $target]]);
             }
         }
         unset($c['add-rule-providers']);
@@ -1065,22 +1046,20 @@ trait BotSubscription
         return $c;
     }
 
-    public function addRuleSet($route)
+    public function addRuleSet($route, string $uid = '', string $domain = '')
     {
         if (!empty($route['rules'])) {
             // the outbound => the rule the remote rule-sets join
             $t = [];
+            $reserved = array_column($route['rule_set'] ?? [], 'tag');
             foreach ($route['rules'] as $k => $v) {
+                $reserved = array_merge($reserved, array_column($v['createruleset'] ?? [], 'name'));
                 if (!empty($v['addruleset'])) {
                     $t[($v['outbound'] ?? '') ?: 'block'] = $k;
                 }
             }
             $p = $this->getPacConf();
-            foreach (array_keys(array_filter($p['rulessetlist'] ?? [])) as $k) {
-                $set = $this->parseRuleSetKey($k);
-                if (!$set || $set[4] !== 'srs') {
-                    continue;
-                }
+            foreach ($this->clientRuleSets($p, 'srs', $uid, $domain, $reserved) as $k => $set) {
                 [$type, , $time, $url] = $set;
                 if (!isset($t[$type])) {
                     continue;

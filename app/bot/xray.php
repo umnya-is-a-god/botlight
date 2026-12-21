@@ -1052,7 +1052,7 @@ trait BotXray
                 'callback_data' => "/xtlsrulesset",
             ]],
             [[
-                'text'          => $this->i18n('happ routing') . ': ' . (!empty($pac['happrouting']) ? 'MYrouting' : $this->i18n('off')),
+                'text'          => $this->i18n('happ routing') . ': ' . $this->i18n('happ ' . $this->happMode($pac)),
                 'callback_data' => '/happRouting',
             ]],
         ];

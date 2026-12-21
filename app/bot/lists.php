@@ -20,6 +20,19 @@ trait BotLists
         $list = [];
         foreach (explode("\n", preg_replace('/^\xEF\xBB\xBF/', '', $f)) as $v) {
             if (!empty($s = trim($v))) {
+                if ($type === 'rulessetlist' && str_starts_with($s, 'card;')) {
+                    $row = str_getcsv($s, ';', '"', '');
+                    if (count($row) !== 8 || !in_array($row[1], ['0', '1'], true)) {
+                        $this->send($this->input['chat'], $this->i18n('rs invalid'));
+                        return $this->xtlsrulesset();
+                    }
+                    $list['rs' . bin2hex(random_bytes(6))] = [
+                        'enabled' => (bool) $row[1], 'name' => $row[2], 'target' => $row[3],
+                        'seconds' => $this->ruleSeconds($row[4]), 'behavior' => $row[5],
+                        'links' => array_filter(['srs' => $row[6], 'mrs' => $row[7]]),
+                    ];
+                    continue;
+                }
                 $t = explode(';', $s);
                 if ($type != 'rulessetlist' || preg_match('~^.+:.+:https?://.+~', $t[0])) {
                     $list[$t[0]] = (bool) ($t[1] ?? ($type === 'rulessetlist'));
@@ -43,7 +56,7 @@ trait BotLists
     public function include($type)
     {
         if ($type == 'rulessetlist') {
-            $this->prompt($this->i18n('prompt rulesset'), 'outbound[:behavior]:time:URL', 'addInclude', [$type]);
+            $this->prompt($this->i18n('rs ask name') . "\n" . $this->i18n('prompt rulesset'), 'YouTube', 'ruleName');
         } else {
             $this->prompt($this->i18n('list separated by commas'), $this->i18n('ph: list separated by commas'), 'addInclude', [$type]);
         }
@@ -91,7 +104,9 @@ trait BotLists
                 unset($_SESSION['pacSearch']);
             }
             $conf[$type] ??= [];
-            ksort($conf[$type]);
+            if ($type !== 'rulessetlist') {
+                ksort($conf[$type]);
+            }
             $this->saveMenuList($type, $conf);
         }
         $this->backXtlsList($type, focus: $last);
@@ -102,6 +117,10 @@ trait BotLists
     // rendering the list. A stale button or failed import needs no restart.
     private function saveMenuList(string $type, array $settings): void
     {
+        if ($type === 'rulessetlist') {
+            $this->saveRules($this->getPacConf()[$type] ?? [], $settings[$type] ?? []);
+            return;
+        }
         if ($type !== 'blocklist') {
             $this->setPacConf($settings);
             return;
@@ -129,14 +148,10 @@ trait BotLists
     }
 
     // Two buttons per entry. Reserve ten of Telegram's 100 for navigation,
-    // search and bulk actions. Rule URLs also appear in the message body.
-    private function listPageSize(array $rules = []): int
+    // search and bulk actions.
+    private function listPageSize(): int
     {
-        $size = max(1, min((int) $this->limit, 45));
-        foreach ($rules as $rule => $_) {
-            $size = min($size, max(1, intdiv(3500, strlen((string) $rule) + 1)));
-        }
-        return $size;
+        return max(1, min((int) $this->limit, 45));
     }
 
     public function backXtlsList($type, $page = 0, ?string $focus = null)
@@ -148,7 +163,7 @@ trait BotLists
         if ($focus !== null) {
             $entries = $this->getPacConf()[$type] ?? [];
             $index = array_search($focus, $addresses ? array_values($entries) : array_keys($entries), true);
-            $page = intdiv((int) $index, $this->listPageSize($type === 'rulessetlist' ? $entries : []));
+            $page = intdiv((int) $index, $this->listPageSize());
         }
         switch ($type) {
             case 'includelist':
@@ -272,7 +287,16 @@ trait BotLists
         if (!empty($domains)) {
             $text = '';
             foreach ($domains as $k => $v) {
-                $text .= "$k;$v\n";
+                if ($type === 'rulessetlist' && is_array($v)) {
+                    $file = fopen('php://temp', 'w+');
+                    fputcsv($file, ['card', (int) $v['enabled'], $v['name'], $v['target'], $v['seconds'],
+                        $v['behavior'], $v['links']['srs'] ?? '', $v['links']['mrs'] ?? ''], ';', '"', '');
+                    rewind($file);
+                    $text .= stream_get_contents($file);
+                    fclose($file);
+                } else {
+                    $text .= "$k;$v\n";
+                }
             }
             $this->sendFile(
                 $this->input['chat'],
@@ -309,8 +333,9 @@ trait BotLists
     {
         $text[] = $this->i18n('Menu') . ' -> ' . $this->i18n('xray') . ' -> ' . $this->i18n('routes') . ' -> ' . $this->i18n('rulesset');
 
-        [$data, $tmp] = $this->listPac('rulessetlist', $page, 'xtlsrulesset', 1);
-        $text = array_merge($text, $tmp ?: []);
+        unset($_SESSION['ruleDraft']);
+        $text[] = $this->i18n('rs help');
+        [$data] = $this->listPac('rulessetlist', $page, 'xtlsrulesset', 1);
         $data[] = [
             [
                 'text'          => $this->i18n('back'),
@@ -352,14 +377,15 @@ trait BotLists
             $data[] = $search;
         }
         if (!empty($domains)) {
-            $limit   = $this->listPageSize($type === 'rulessetlist' ? $domains : []);
+            $limit   = $this->listPageSize();
             $all     = (int) ceil(count($domains) / $limit);
             $page    = min($page, $all - 1);
             $page    = $page < 0 ? $all - 1 : $page;
             $domains = array_slice($domains, $page * $limit, $limit, true);
             foreach ($domains as $k => $v) {
-                if ($type == 'rulessetlist') {
-                    $text[] = "<blockquote><code>" . htmlspecialchars(mb_strcut((string) $k, 0, 3500)) . "</code></blockquote>";
+                if ($type === 'rulessetlist' && is_array($v)) {
+                    $data[] = $this->rsRow((string) $k, $v);
+                    continue;
                 }
                 $label = $type === 'rulessetlist' ? $k : (idn_to_utf8((string) $k) ?: $k);
                 $data[] = [
@@ -402,7 +428,7 @@ trait BotLists
                 ],
             ];
         }
-        return [$data, $text ?? ''];
+        return [$data, ''];
     }
 
     // $id: shortId() of the entry; an entry removed meanwhile changes nothing
@@ -411,6 +437,9 @@ trait BotLists
         $conf = $this->getPacConf();
         foreach ($conf[$type] ?? [] as $k => $v) {
             if ($id === $this->shortId((string) $k)) {
+                if ($type === 'rulessetlist' && is_array($v)) {
+                    break;
+                }
                 switch ($action) {
                     case 'change':
                         $conf[$type][$k] = !$v;

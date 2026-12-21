@@ -51,6 +51,7 @@ jobs:
           php tests/mirror_test.php
           php tests/warp_status_test.php
           php tests/exits_test.php
+          php tests/rulesets_test.php
           php tests/restore_test.php
           bash tests/image_versions_test.sh
           bash tests/image_inputs_test.sh
@@ -141,6 +142,7 @@ jobs:
           docker compose up -d --quiet-pull --no-build --wait --wait-timeout 120 service oc
           docker compose exec -T ng nginx -t -q -c /etc/nginx/bot/nginx.conf
           docker compose exec -T up nginx -t -q -c /etc/nginx/bot/upstream.conf
+          docker compose exec -T php python3 -IB - < tests/ruleset_source_test.py
           if ! docker compose exec -T php php < tests/vpn_start_test.php; then
             docker compose logs --tail 20 oc xr
             sudo tail -n 25 logs/php_error || true

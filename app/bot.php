@@ -10,6 +10,9 @@ require_once __DIR__ . '/bot/exit_import.php';
 require_once __DIR__ . '/bot/xray.php';
 require_once __DIR__ . '/bot/subscriptions.php';
 require_once __DIR__ . '/bot/lists.php';
+require_once __DIR__ . '/bot/rulesets.php';
+require_once __DIR__ . '/bot/ruleset_menu.php';
+require_once __DIR__ . '/bot/happ.php';
 require_once __DIR__ . '/bot/adguard.php';
 require_once __DIR__ . '/bot/openconnect.php';
 require_once __DIR__ . '/bot/warp.php';
@@ -33,6 +36,9 @@ class Bot
         BotXray,
         BotSubscription,
         BotLists,
+        BotRuleSets,
+        BotRuleSetMenu,
+        BotHapp,
         BotAdguard,
         BotOpenconnect,
         BotWarp,
@@ -266,8 +272,11 @@ class Bot
             case preg_match('~^/mirror$~', $this->input['message'], $m):
                 $this->menu('mirror');
                 break;
-            case preg_match('~^/happRouting$~', $this->input['callback'], $m):
-                $this->happRouting();
+            case preg_match('~^/rs ([a-z]+) ([0-9a-f]{10})(?: ([a-zA-Z0-9_-]+))?$~D', $this->input['callback'], $m):
+                $this->ruleButton($m[1], $m[2], $m[3] ?? '');
+                break;
+            case preg_match('~^/happRouting(?: (auto|manual|off|edit))?$~D', $this->input['callback'], $m):
+                $this->happRouting($m[1] ?? '');
                 break;
             case preg_match('~^/mainOutbound$~', $this->input['callback'], $m):
                 $this->mainOutbound();
@@ -785,6 +794,7 @@ class Bot
                 'checkImages',
                 'checkSingBoxSeries',
                 'checkWarpStatus',
+                'refreshRuleSets',
                 'updateMetricsWidget',
             ] as $step) {
                 try {

@@ -146,6 +146,16 @@ trait BotExits
         foreach ($networks as $net => $tag) {
             $rules[] = ['type' => 'field', 'ip' => [$net], 'outboundTag' => $target($tag)];
         }
+        // A server card applies to all VLESS traffic reaching this server,
+        // including Happ. Explicit destinations have already taken priority.
+        $sets = $this->candidateRules ?? $this->serverRuleSets($pac['rulessetlist'] ?? [],
+            $pac['ruleSnapshots'] ?? $this->ruleCache());
+        $setIps = false;
+        foreach ($sets as $entry) {
+            $entry['outboundTag'] = $target($entry['outboundTag']);
+            $rules[] = $entry;
+            $setIps = $setIps || isset($entry['ip']);
+        }
         $users = [];
         foreach ($xr['inbounds'][0]['settings']['clients'] as $client) {
             $tag = $this->userExit($client);
@@ -164,13 +174,18 @@ trait BotExits
             $rules[] = ['type' => 'field', 'network' => 'tcp,udp', 'outboundTag' => $target($default)];
         }
         // With a catch-all, IPIfNonMatch would never try subnet matches for a hostname.
-        $xr['routing']['domainStrategy'] = ($networks || $ips) ? 'IPOnDemand' : 'IPIfNonMatch';
+        $xr['routing']['domainStrategy'] = ($networks || $ips || $setIps) ? 'IPOnDemand' : 'IPIfNonMatch';
         $xr['routing']['rules'] = $rules;
         return $xr;
     }
 
     public function exitInUse(array $xr, string $tag): bool
     {
+        foreach ($this->getPacConf()['rulessetlist'] ?? [] as $card) {
+            if (is_array($card) && ($card['target'] ?? '') === $tag) {
+                return true;
+            }
+        }
         return ($xr['exitDefault'] ?? '') === $tag || in_array($tag, $xr['exitRules'] ?? [], true)
             || in_array($tag, array_column($xr['inbounds'][0]['settings']['clients'], 'serverExit'), true);
     }
