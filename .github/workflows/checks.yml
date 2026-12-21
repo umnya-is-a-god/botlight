@@ -30,7 +30,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: shellcheck
-        run: shellcheck scripts/*.sh mirror/*.sh tests/*.sh
+        run: shellcheck scripts/*.sh mirror/*.sh tests/*.sh dockerfile/bittorrent/*.sh
 
   tests:
     runs-on: ubuntu-24.04
@@ -52,6 +52,7 @@ jobs:
           php tests/warp_status_test.php
           php tests/exits_test.php
           php tests/rulesets_test.php
+          php tests/torrents_test.php
           php tests/restore_test.php
           bash tests/image_versions_test.sh
           bash tests/image_inputs_test.sh

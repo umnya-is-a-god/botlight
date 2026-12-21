@@ -74,6 +74,9 @@ case "$kind" in
         check 'AdGuard Home accepts the template' 'mkdir -p /tmp/w && cp /c/AdGuardHome.yaml /tmp/w/agh.yaml && /opt/adguardhome/AdGuardHome --check-config --no-permcheck --no-check-update -c /tmp/w/agh.yaml -w /tmp/w -l /tmp/w/agh.log || { cat /tmp/w/agh.log; exit 1; }'
         ;;
     xr)
+        docker run --rm --network none --entrypoint /bin/sh \
+            -v "$PWD/config:/c:ro" -v "$PWD/scripts:/scripts:ro" \
+            -v "$PWD/tests/torrent_smoke.sh:/torrent_smoke.sh:ro" "$image" /torrent_smoke.sh || failed=$((failed + 1))
         check 'Xray accepts the template' 'xray version | head -n 1 && xray run -test -config /c/xray.json'
         check 'Xray readiness, crash recovery and firewall guard' '
             set -e

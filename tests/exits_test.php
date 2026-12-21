@@ -358,7 +358,7 @@ $b->xrayUpdateRules();
 check('disabled entries stay out of Xray on restart', $b->xr == $merged && !str_contains(json_encode($b->xr['routing']), 'test.org'));
 $click('/routes');
 $counts = array_column(array_merge(...$b->buttons), 'text', 'callback_data');
-check('one selector, one destination list', array_keys($counts) === ['/ex global', '/exRules', '/xtlsblock', '/xtlsrulesset', '/happRouting', '/xray']
+check('one selector, one destination list', array_keys($counts) === ['/ex global', '/exRules', '/xtlsblock', '/torrents on', '/xtlsrulesset', '/happRouting', '/xray']
     && $counts['/ex global'] === 'Default exit · vpn.example.org');
 check('routes totals include disabled', str_ends_with($counts['/exRules'], ' · 5') && str_ends_with($counts['/xtlsblock'], ' · 1')
     && $counts['/xtlsrulesset'] === 'Ruleset · 0');

@@ -118,6 +118,9 @@ trait BotExits
             ['type' => 'field', 'inboundTag' => ['api'], 'outboundTag' => 'api'],
             $private,
         ];
+        if (isset($xr['blockedTrackers'])) {
+            $rules = array_merge($rules, $this->torrentRules($xr));
+        }
         $blocked = array_map('strval', array_keys(array_filter($pac['blocklist'] ?? [])));
         $ips = array_values(array_filter($blocked, [$this, 'validIpOrCidr']));
         foreach (['domain' => array_values(array_diff($blocked, $ips)), 'ip' => $ips] as $field => $list) {

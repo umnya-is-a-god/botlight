@@ -85,7 +85,9 @@ trait BotXray
             // user's record to the new name, new config, restart.
             $ok = true;
             $this->updateXrayStats(function ($p) use ($c, $rename, $json, &$ok) {
-                $running = array_map(fn($e) => (string) ($e['email'] ?? ''), $this->getXray()['inbounds'][0]['settings']['clients'] ?? []);
+                $previous = $this->getXray();
+                $filterChange = ($c['blockedTrackers'] ?? null) !== ($previous['blockedTrackers'] ?? null);
+                $running = array_map(fn($e) => (string) ($e['email'] ?? ''), $previous['inbounds'][0]['settings']['clients'] ?? []);
                 // only a config Xray accepts; else nothing changes
                 if (!$this->applyConfig(BOT_DATA . '/xray/xray.json', $json, 'xr', self::XRAY_TEST)) {
                     $ok = false;
@@ -111,14 +113,17 @@ trait BotXray
                 if ($this->restoring && !in_array($this->xrayState, ['running', 'idle'], true)) {
                     throw new RuntimeException('Xray startup unconfirmed');
                 }
-                if ($this->xrayState === 'failed') {
+                $expectedState = $emails ? 'running' : 'idle';
+                if ($this->xrayState === 'failed' || ($filterChange && $this->xrayState !== $expectedState)) {
                     // accepted by the test, but Xray does not run with it:
                     // the previous config back
                     if ($this->rollbackConfig(BOT_DATA . '/xray/xray.json')) {
                         $this->saveXrayView($this->getXray());
                         $this->startXray();
                     }
-                    $this->configRejected('xray.json', 'Xray failed to start, check the local log');
+                    if (!$filterChange) {
+                        $this->configRejected('xray.json', 'Xray failed to start, check the local log');
+                    }
                     $ok = false;
                 }
                 return $p;
@@ -1034,6 +1039,11 @@ trait BotXray
 
         $xr = $this->getXray();
         $pac = $this->getPacConf();
+        $filter = isset($xr['blockedTrackers']);
+        $text[] = $this->i18n('torrent note');
+        if ($filter && !empty($this->getState()['torrentRetry'])) {
+            $text[] = $this->i18n('torrent cached');
+        }
         $data = [
             [[
                 'text' => $this->i18n('exit global') . ' · ' . $this->defaultExitLabel($xr),
@@ -1046,6 +1056,10 @@ trait BotXray
             [[
                 'text'          => $this->i18n('routes block') . ' · ' . count($pac['blocklist'] ?? []),
                 'callback_data' => "/xtlsblock",
+            ]],
+            [[
+                'text' => $this->i18n('torrent block') . ' ' . $this->i18n($filter ? 'on' : 'off'),
+                'callback_data' => '/torrents ' . ($filter ? 'off' : 'on'),
             ]],
             [[
                 'text'          => $this->i18n('rulesset') . ' · ' . count($pac['rulessetlist'] ?? []),
@@ -1333,7 +1347,7 @@ trait BotXray
         $c['exitRules'] = array_map(fn($tag) => is_string($tag)
             && (in_array($tag, ['warp', 'direct'], true) || $this->isExitNodeTag($tag)) ? $tag : true,
             $this->activeExitRules($c));
-        unset($c['outbounds'], $c['routing'], $c['exitDefault'], $c['exitRulesOff']);
+        unset($c['outbounds'], $c['routing'], $c['exitDefault'], $c['exitRulesOff'], $c['blockedTrackers']);
         foreach ($c['inbounds'][0]['settings']['clients'] ?? [] as $k => $client) {
             unset($c['inbounds'][0]['settings']['clients'][$k]['serverExit']);
         }

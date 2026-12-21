@@ -1,6 +1,12 @@
 <?php
 
 $i = [
+    'torrent block' => ['en' => 'Block torrents', 'ru' => 'Блокировать торренты'],
+    'torrent note' => ['en' => 'Switching the torrent filter restarts Xray and may interrupt VLESS connections.', 'ru' => 'Переключение блокировки торрентов перезапускает Xray и может прервать подключения VLESS.'],
+    'torrent cached' => ['en' => 'Tracker update failed. Using the last verified list.', 'ru' => 'Не удалось обновить трекеры. Используется последний проверенный список.'],
+    'torrent image' => ['en' => 'Update the xr image in Settings before enabling the torrent filter.', 'ru' => 'Перед включением блокировки обновите образ xr в настройках.'],
+    'torrent unavailable' => ['en' => 'Could not load and verify the tracker list. The filter remains off.', 'ru' => 'Не удалось загрузить и проверить список трекеров. Блокировка остаётся выключенной.'],
+    'torrent failed' => ['en' => 'Could not confirm the change. Check Xray and the container logs.', 'ru' => 'Не удалось подтвердить изменение. Проверьте Xray и журнал контейнера.'],
     'happ auto' => ['en' => 'Auto', 'ru' => 'Авто'],
     'happ manual' => ['en' => 'Custom profile', 'ru' => 'Свой профиль'],
     'happ off' => ['en' => 'Off', 'ru' => 'Выключить'],

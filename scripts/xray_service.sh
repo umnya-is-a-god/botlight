@@ -3,24 +3,34 @@
 # competing Xray. A missing firewall confirmation always blocks startup.
 allowed() { [ -f /run/xray.ready ] && [ ! -e /tmp/fw_failed ]; }
 idle() { jq -e '.inbounds[0].settings.clients == []' /xray/xray.json >/dev/null; }
+# A missing extended binary must never silently downgrade an active filter.
+engine() {
+    exe=$(jq -er 'if .blockedTrackers != null then "/usr/bin/xray-bt" else "/usr/bin/xray" end' "$1") &&
+        [ -x "$exe" ]
+}
 running() {
     pid=$(cat /run/xray.pid 2>/dev/null) && kill -0 "$pid" 2>/dev/null &&
+        engine /xray/xray.json && [ "$(readlink "/proc/$pid/exe")" = "$exe" ] &&
         timeout 3 xray api statssys --server=127.0.0.1:8080 2>/dev/null | jq -e 'type == "object" and has("Uptime")' >/dev/null
 }
 
 case "$1" in
+    validate)
+        engine "$2" && "$exe" run -test -config "$2"
+        ;;
     check)
         allowed && [ ! -e /run/xray.restart ] || exit 1
-        if idle; then [ ! -e /run/xray.pid ]; else running; fi
+        if idle; then engine /xray/xray.json && [ ! -e /run/xray.pid ]; else running; fi
         ;;
     restart)
         allowed || exit 3
+        engine /xray/xray.json || exit 1
         touch /run/xray.restart || exit 1
         for _ in $(seq 1 30); do
             sleep 0.5
             allowed || exit 3
             [ ! -e /run/xray.restart ] || continue
-            if idle; then exit 4; fi
+            if idle; then [ ! -e /run/xray.pid ] && exit 4; exit 1; fi
             running && exit 0
         done
         exit 1
@@ -47,12 +57,13 @@ case "$1" in
                 child=
                 rm -f /run/xray.pid
             fi
-            rm -f /run/xray.restart
-            if allowed && ! idle; then
-                xray run -config /xray/xray.json >> /logs/xray_error 2>&1 &
+            if allowed && ! idle && engine /xray/xray.json; then
+                "$exe" run -config /xray/xray.json >> /logs/xray_error 2>&1 &
                 child=$!
                 echo "$child" > /run/xray.pid
+                rm -f /run/xray.restart
             else
+                rm -f /run/xray.restart
                 while [ ! -e /run/xray.restart ]; do sleep 1; done
             fi
         done

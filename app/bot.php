@@ -11,6 +11,7 @@ require_once __DIR__ . '/bot/xray.php';
 require_once __DIR__ . '/bot/subscriptions.php';
 require_once __DIR__ . '/bot/lists.php';
 require_once __DIR__ . '/bot/rulesets.php';
+require_once __DIR__ . '/bot/torrents.php';
 require_once __DIR__ . '/bot/ruleset_menu.php';
 require_once __DIR__ . '/bot/happ.php';
 require_once __DIR__ . '/bot/adguard.php';
@@ -37,6 +38,7 @@ class Bot
         BotSubscription,
         BotLists,
         BotRuleSets,
+        BotTorrents,
         BotRuleSetMenu,
         BotHapp,
         BotAdguard,
@@ -58,7 +60,7 @@ class Bot
     // Xray's config test: its messages (on stdout) only when it fails
     // tested as a copy named *.json: Xray 26.10.29+ refuses other file
     // extensions, even with -format json
-    const XRAY_TEST = 'umask 077; f=/tmp/xray-test-$$.json; cp %s "$f" || exit 1; o=$(xray run -test -config "$f" 2>&1); r=$?; rm -f "$f"; [ $r -eq 0 ] || printf "%%s" "$o" | tail -n 20 >&2; [ $r -eq 0 ]';
+    const XRAY_TEST = 'umask 077; f=/tmp/xray-test-$$.json; cp %s "$f" || exit 1; o=$(sh /scripts/xray_service.sh validate "$f" 2>&1); r=$?; rm -f "$f"; [ $r -eq 0 ] || printf "%%s" "$o" | tail -n 20 >&2; [ $r -eq 0 ]';
 
     public $input;
     public $adguard;
@@ -589,6 +591,9 @@ class Bot
             case preg_match('~^/xray(?: (\d+))?$~', $this->input['callback'], $m):
                 $this->xray(($m[1] ?? null) ?: 0);
                 break;
+            case preg_match('~^/torrents (on|off)$~D', $this->input['callback'], $m):
+                $this->setTorrentFilter($m[1] === 'on');
+                break;
             case preg_match('~^/xtlsblock(?: (\d+))?$~', $this->input['callback'], $m):
                 $this->xtlsblock(($m[1] ?? null) ?: 0);
                 break;
@@ -795,6 +800,7 @@ class Bot
                 'checkSingBoxSeries',
                 'checkWarpStatus',
                 'refreshRuleSets',
+                'refreshTorrentTrackers',
                 'updateMetricsWidget',
             ] as $step) {
                 try {
