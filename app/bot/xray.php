@@ -77,7 +77,7 @@ trait BotXray
     public function restartXray($c, $norestart = false, $rename = null)
     {
         $c = $this->xrayNormalize($c);
-        $json = json_encode($c, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        $json = json_encode($this->runtimeXray($c), JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
         if (empty($norestart)) {
             // Xray's counters start from zero after the restart. In one locked
             // step (the cron loop updates the same stats): latest counters
@@ -87,6 +87,7 @@ trait BotXray
             $this->updateXrayStats(function ($p) use ($c, $rename, $json, &$ok) {
                 $previous = $this->getXray();
                 $filterChange = ($c['blockedTrackers'] ?? null) !== ($previous['blockedTrackers'] ?? null);
+                $credentialsChanged = $this->appCredentials($c) !== $this->appCredentials($previous);
                 $running = array_map(fn($e) => (string) ($e['email'] ?? ''), $previous['inbounds'][0]['settings']['clients'] ?? []);
                 // only a config Xray accepts; else nothing changes
                 if (!$this->applyConfig(BOT_DATA . '/xray/xray.json', $json, 'xr', self::XRAY_TEST)) {
@@ -114,7 +115,7 @@ trait BotXray
                     throw new RuntimeException('Xray startup unconfirmed');
                 }
                 $expectedState = $emails ? 'running' : 'idle';
-                if ($this->xrayState === 'failed' || ($filterChange && $this->xrayState !== $expectedState)) {
+                if ($this->xrayState === 'failed' || (($filterChange || $credentialsChanged) && $this->xrayState !== $expectedState)) {
                     // accepted by the test, but Xray does not run with it:
                     // the previous config back
                     if ($this->rollbackConfig(BOT_DATA . '/xray/xray.json')) {
@@ -159,6 +160,11 @@ trait BotXray
     {
         $c   = $this->xrayNormalize($c);
         $old = $this->xrayNormalize($this->getXray());
+        // Changing a user's other VLESS identities must be atomic, including
+        // revocation. Never send just the primary id to HandlerService.
+        if ($this->appCredentials($c) !== $this->appCredentials($old)) {
+            return $this->restartXray($c, false, $rename);
+        }
         $a   = $old;
         $b   = $c;
         unset($a['inbounds'][0]['settings']['clients'], $b['inbounds'][0]['settings']['clients']);
@@ -170,7 +176,7 @@ trait BotXray
         $now = $by($c);
         $rm  = array_keys(array_filter($was, fn($v, $k) => !isset($now[$k]) || $now[$k] != $v, ARRAY_FILTER_USE_BOTH));
         $add = array_values(array_filter($now, fn($v, $k) => !isset($was[$k]) || $was[$k] != $v, ARRAY_FILTER_USE_BOTH));
-        $json = json_encode($c, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        $json = json_encode($this->runtimeXray($c), JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
         $ok   = true;
         $api  = true;
         $this->updateXrayStats(function ($p) use ($c, $json, $rename, $rm, $add, $was, &$ok, &$api) {
@@ -359,7 +365,11 @@ trait BotXray
         $cnt = [];
         foreach ($out['stat'] ?? [] as $v) {
             // a counter with value 0 comes without "value"
-            $cnt[$v['name'] ?? ''] = (int) ($v['value'] ?? 0);
+            $name = $v['name'] ?? '';
+            if (preg_match('/^user>>>(app:[^>]+)>>>traffic>>>(up|down)link$/D', $name, $match)) {
+                $name = 'user>>>' . $this->appOwner($match[1]) . '>>>traffic>>>' . $match[2] . 'link';
+            }
+            $cnt[$name] = ($cnt[$name] ?? 0) + (int) ($v['value'] ?? 0);
         }
         return $cnt;
     }
@@ -680,7 +690,9 @@ trait BotXray
         $uuids  = [];
         $emails = [];
         foreach ($c['inbounds'][0]['settings']['clients'] as $k => $v) {
-            $uuids[]  = $v['id'];
+            foreach ([$v['id'], $v['off'] ?? '', ...array_values($v['appIds'] ?? [])] as $reserved) {
+                $uuids[strtolower($reserved)] = true;
+            }
             $emails[] = $v['email'];
         }
         foreach ($users as $user) {
@@ -689,10 +701,12 @@ trait BotXray
                 return $this->xray();
             }
             $uuid = ($user[1] ?? '') ?: $this->uuid();
-            if (in_array($uuid, $uuids ?: []) || in_array($user[0], $emails ?: [])) {
+            if (isset($uuids[strtolower($uuid)]) || in_array($user[0], $emails ?: [])) {
                 $this->send($this->input['chat'], "user {$user[0]} already exists");
                 return $this->xray();
             }
+            $uuids[strtolower($uuid)] = true;
+            $emails[] = $user[0];
             $c['inbounds'][0]['settings']['clients'][] = ($p['transport'] ?? null) != 'Reality' ? [
                     'id'    => $uuid,
                     'email' => $user[0],
@@ -729,6 +743,7 @@ trait BotXray
             ]);
         }
         $new = $this->uuid();
+        unset($c['inbounds'][0]['settings']['clients'][$i]['appIds']);
         if (!empty($cl['off'])) {
             $c['inbounds'][0]['settings']['clients'][$i]['off'] = $new;
         } else {
@@ -807,17 +822,26 @@ trait BotXray
         $prefix = $user === null ? 'inbound>>>vless_tls>>>' : $pattern;
         $ok = false;
         $this->updateXrayStats(function ($p) use ($pattern, $prefix, $user, &$ok) {
-            $r = $this->sshRun('xray api statsquery --server=127.0.0.1:8080 -pattern ' . escapeshellarg($pattern) . ' -reset', 'xr');
-            $json = json_decode($r['out']);
-            if ($r['rc'] !== 0 || !is_object($json) || (!is_array($json->stat ?? null) && (array) $json !== [])) {
-                return $p;
+            $patterns = [$pattern];
+            if ($user !== null) {
+                foreach ($this->appCredentials($this->getXray())[$user] ?? [] as $tag => $id) {
+                    $patterns[] = 'user>>>' . $this->appEmail($tag, $user) . '>>>';
+                }
             }
             $before = [];
-            foreach ($json->stat ?? [] as $v) {
-                if (!isset($v->name)) {
+            foreach ($patterns as $key) {
+                $r = $this->sshRun('xray api statsquery --server=127.0.0.1:8080 -pattern ' . escapeshellarg($key) . ' -reset', 'xr');
+                $json = json_decode($r['out']);
+                if ($r['rc'] !== 0 || !is_object($json) || (!is_array($json->stat ?? null) && (array) $json !== [])) {
                     return $p;
                 }
-                $before[$v->name] = (int) ($v->value ?? 0);
+                foreach ($json->stat ?? [] as $v) {
+                    if (!isset($v->name)) {
+                        return $p;
+                    }
+                    $name = $key === $pattern ? $v->name : str_replace($key, $pattern, $v->name);
+                    $before[$name] = ($before[$name] ?? 0) + (int) ($v->value ?? 0);
+                }
             }
             $after = $this->xrayCounters();
             if ($after === null || !isset($after['inbound>>>vless_tls>>>traffic>>>uplink'], $after['inbound>>>vless_tls>>>traffic>>>downlink'])) {
@@ -1159,6 +1183,7 @@ trait BotXray
         if (empty(preg_match('~\sfrom\s(?:tcp:|udp:)?(?:\[(?<ip6>[0-9A-Fa-f:.]+)\]|(?<ip4>\d+\.\d+\.\d+\.\d+)):\d+\s.*?email:\s(?<email>.+)$~', trim($line), $m))) {
             return;
         }
+        $m['email'] = $this->appOwner($m['email']);
         $m['ip'] = ($m['ip4'] ?? '') !== '' ? $m['ip4'] : ($m['ip6'] ?? '');
         if (!empty($m['ip']) && !empty($m['email'])) {
             $ip = $m['ip'];
@@ -1318,7 +1343,13 @@ trait BotXray
 
     public function getXray()
     {
-        return bot_read_json(BOT_DATA . ($this->web ? '/web/xray.json' : '/xray/xray.json'));
+        $xr = bot_read_json(BOT_DATA . ($this->web ? '/web/xray.json' : '/xray/xray.json'));
+        if (!$this->web && isset($xr['inbounds'][0]['settings']['clients'])) {
+            $xr['inbounds'][0]['settings']['clients'] = array_values(array_filter(
+                $xr['inbounds'][0]['settings']['clients'], fn($user) => empty($user['appProfile'])
+            ));
+        }
+        return $xr;
     }
 
     /**
@@ -1328,7 +1359,7 @@ trait BotXray
      */
     public function saveXray(array $c)
     {
-        bot_write_json(BOT_DATA . '/xray/xray.json', $c);
+        bot_write_json(BOT_DATA . '/xray/xray.json', $this->runtimeXray($c));
         $this->saveXrayView($c);
     }
 
@@ -1350,6 +1381,9 @@ trait BotXray
         unset($c['outbounds'], $c['routing'], $c['exitDefault'], $c['exitRulesOff'], $c['blockedTrackers']);
         foreach ($c['inbounds'][0]['settings']['clients'] ?? [] as $k => $client) {
             unset($c['inbounds'][0]['settings']['clients'][$k]['serverExit']);
+            if (!empty($client['off'])) {
+                unset($c['inbounds'][0]['settings']['clients'][$k]['appIds']);
+            }
         }
         bot_write_json(BOT_DATA . '/web/xray.json', $c, 0640, BOT_GID_WEB);
     }

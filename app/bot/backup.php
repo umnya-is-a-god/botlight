@@ -374,7 +374,8 @@ trait BotBackup
     private function restoreRoutes(array $json): bool
     {
         return !empty($json['xray']) || isset($json['pac']['warplist']) || isset($json['pac']['warp_mode'])
-            || isset($json['pac']['ruleSnapshots']);
+            || isset($json['pac']['ruleSnapshots'])
+            || $this->appTargets($json['pac']['rulessetlist'] ?? []);
     }
 
     // Test the user-supplied configs before changing any active file.
@@ -383,7 +384,7 @@ trait BotBackup
     {
         if ($this->restoreRoutes($json)) {
             $xr = $this->xrayNormalize($this->restoredXray($json), $json['pac']);
-            $this->applyConfig(BOT_DATA . '/xray/xray.json', json_encode($xr, JSON_THROW_ON_ERROR), 'xr', self::XRAY_TEST, checkOnly: true);
+            $this->applyConfig(BOT_DATA . '/xray/xray.json', json_encode($this->runtimeXray($xr), JSON_THROW_ON_ERROR), 'xr', self::XRAY_TEST, checkOnly: true);
         }
         $certs = [];
         try {
@@ -454,7 +455,10 @@ trait BotBackup
                 $list = $json['pac']['rulessetlist'] ?? [];
                 $this->checkCards($list);
                 $this->checkRuleCache($list, $json['pac']['ruleSnapshots'] ?? []);
-                if ($this->forcedCards($this->getPacConf()['rulessetlist'] ?? [])) {
+                // Retain the need to rebuild Xray even after importPac
+                // replaces the last server list or application credential.
+                $current = $this->getPacConf()['rulessetlist'] ?? [];
+                if ($this->forcedCards($current) || $this->appTargets($current)) {
                     $json['pac']['ruleSnapshots'] ??= [];
                 }
             }

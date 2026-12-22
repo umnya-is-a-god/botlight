@@ -457,7 +457,16 @@ trait BotSubscription
                 $result[] = $rule;
                 continue;
             }
+            // In the stock sing-box layout the DIRECT list slot immediately
+            // precedes PAC. Explicit server destinations must win over it.
+            $direct = null;
+            if ($sing && end($result) == ['addruleset' => true, 'outbound' => 'direct']) {
+                $direct = array_pop($result);
+            }
             foreach ($sets as $name => $items) {
+                if ($direct !== null && $name === 'pac') {
+                    $result[] = $direct;
+                }
                 $copy = $base;
                 $provider = ['name' => $name, 'exitSource' => $source . $name];
                 if ($sing) {
@@ -739,9 +748,23 @@ trait BotSubscription
             '~outbound~'     => $outbound,
         ]), true);
 
+        if ($type === 'sing') {
+            $c['route'] = $this->addRuleSet($c['route'], $uid, $domain);
+        } else {
+            $c = $this->addClashRuleSet($c, $uid, $domain);
+        }
+        if ($requested === '') {
+            try {
+                $c = $this->addAppRoutes($c, $pac, $client, $type === 'sing', $index, (bool) $routes);
+            } catch (RuntimeException $e) {
+                // Publication may be between two file replacements. Never
+                // publish a fallback to DIRECT or a different user's UUID.
+                http_response_code(503);
+                return;
+            }
+        }
         switch ($_GET['t']) {
             case 'si':
-                $c['route'] = $this->addRuleSet($c['route'], $uid, $domain);
                 $c['route'] = $this->createRuleSet($c['route'], $uid, $domain);
                 $c          = $this->singHttpClients($c);
                 $c          = $this->singRuleDns($c, $domain);
@@ -758,12 +781,8 @@ trait BotSubscription
                 }
                 break;
             case 'cl':
-                $c = $this->addClashRuleSet($c, $uid, $domain);
                 if (!empty($c['rules'])) {
                     $c = $this->clashRules($c, $uid, $domain);
-                    if (count($c['rules']) == 1) {
-                        unset($c['rules']);
-                    }
                 }
                 break;
         }
@@ -778,6 +797,9 @@ trait BotSubscription
             return;
         }
         if (($_GET['t'] ?? null) == 'cl') {
+            if (count($c['rules'] ?? []) === 1 && preg_match('/^\s*(MATCH|FINAL)\s*,/i', $c['rules'][0])) {
+                unset($c['rules']);
+            }
             header('Content-type: text/yaml');
             echo yaml_emit($c);
             return;

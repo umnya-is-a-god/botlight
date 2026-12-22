@@ -159,6 +159,12 @@ trait BotExits
             $rules[] = $entry;
             $setIps = $setIps || isset($entry['ip']);
         }
+        // Address rules override the application selected by the client.
+        $appTargets = $this->candidateAppTargets ?? $this->appTargets($pac['rulessetlist'] ?? []);
+        foreach ($this->bindAppProfiles($xr, $appTargets) as $tag => $names) {
+            $rules[] = ['type' => 'field', 'ruleTag' => "app-$tag", 'user' => $names,
+                'outboundTag' => $target($tag === 'server-direct' ? 'direct' : $tag)];
+        }
         $users = [];
         foreach ($xr['inbounds'][0]['settings']['clients'] as $client) {
             $tag = $this->userExit($client);

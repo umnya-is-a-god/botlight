@@ -53,14 +53,15 @@ trait BotRuleSets
 
     private function checkCard(array $card): void
     {
-        $links = $card['links'] ?? [];
+        $this->checkAppLists($card);
+        $links = $card['links'] ?? null;
         $target = $card['target'] ?? '';
         if (!is_string($card['name'] ?? null) || !$this->validRuleName($card['name'])
             || !is_string($target) || (!$this->serverTarget($target) && !in_array($target, ['proxy', 'direct', 'block'], true))
             || !is_bool($card['enabled'] ?? null) || !is_int($card['seconds'] ?? null)
             || $card['seconds'] < 60 || $card['seconds'] > 31536000
             || !in_array($card['behavior'] ?? '', ['domain', 'ipcidr'], true)
-            || !is_array($links) || !$links || count($links) > 2) {
+            || !is_array($links) || count($links) > 2 || (!$links && empty($card['process']) && empty($card['package']))) {
             throw new InvalidArgumentException('Invalid ruleset');
         }
         foreach ($links as $kind => $url) {
@@ -89,7 +90,7 @@ trait BotRuleSets
     private function forcedCards(array $list): array
     {
         return array_filter($list, fn($card) => is_array($card) && !empty($card['enabled'])
-            && $this->serverTarget($card['target']));
+            && !empty($card['links']) && $this->serverTarget($card['target']));
     }
 
     private function ruleCache(): array
@@ -219,13 +220,19 @@ trait BotRuleSets
             $updated = $loaded + array_intersect_key($cache, $new);
             $this->checkRuleCache($next, $updated);
             $candidate = $this->serverRuleSets($next, $updated);
-            $restart = array_diff_key($old, $cache) || $this->serverRuleSets($before, $cache) !== $candidate;
+            $apps = $this->appTargets($next);
+            $restart = $apps !== $this->appTargets($before)
+                || array_diff_key($old, $cache) || $this->serverRuleSets($before, $cache) !== $candidate;
             $xr = $restart ? $this->getXray() : [];
             if ($restart) {
                 $nodes = $this->exitNodes($xr);
-                foreach ($new as $id => $card) {
+                foreach ($next as $id => $card) {
+                    if (!is_array($card) || !$card['enabled']) {
+                        continue;
+                    }
                     $tag = $card['target'];
-                    if ($this->isExitNodeTag($tag) && !isset($nodes[$tag]) && ($old[$id]['target'] ?? '') !== $tag) {
+                    if ($this->isExitNodeTag($tag) && !isset($nodes[$tag])
+                        && (empty($before[$id]['enabled']) || ($before[$id]['target'] ?? '') !== $tag)) {
                         throw new RuntimeException('Missing node');
                     }
                 }
@@ -235,6 +242,7 @@ trait BotRuleSets
             try {
                 if ($restart) {
                     $this->candidateRules = $candidate;
+                    $this->candidateAppTargets = $apps;
                     $applied = $this->xrayUpdateRules($xr);
                     if (!$applied) {
                         throw new RuntimeException('Xray rejected rules');
@@ -249,7 +257,7 @@ trait BotRuleSets
                     $this->setPacConf($pac);
                 }
             } catch (Throwable $e) {
-                $this->candidateRules = null;
+                $this->candidateRules = $this->candidateAppTargets = null;
                 if ($published) {
                     $this->saveRuleCache($cache);
                 }
@@ -258,7 +266,7 @@ trait BotRuleSets
                 }
                 throw $e;
             } finally {
-                $this->candidateRules = null;
+                $this->candidateRules = $this->candidateAppTargets = null;
             }
         }));
     }

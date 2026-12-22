@@ -25,7 +25,8 @@ trait BotRuleSetMenu
     private function rsRow(string $key, array $card): array
     {
         $token = $this->rsRevision($key, $card);
-        $format = isset($card['links']['srs']) ? (isset($card['links']['mrs']) ? 'S+M' : 'S') : 'M';
+        $format = implode('+', array_keys(array_filter(['S' => $card['links']['srs'] ?? '',
+            'M' => $card['links']['mrs'] ?? '', 'P' => $card['process'] ?? [], 'A' => $card['package'] ?? []])));
         $label = $this->i18n($card['enabled'] ? 'on' : 'off') . " {$card['name']} [$format]";
         return [
             $this->rsButton($label, 'toggle', $token),
@@ -79,6 +80,8 @@ trait BotRuleSetMenu
         $hint = match ($field) {
             'seconds' => '12h',
             'name' => 'YouTube',
+            'process' => 'Discord.exe, DiscordCanary.exe',
+            'package' => 'com.discord, org.telegram.messenger',
             default => 'https://…/youtube.' . ($field === 'mrs' ? 'mrs' : 'srs'),
         };
         $this->prompt($this->i18n("rs ask $field"), $hint, 'ruleInput', [$draft, $field]);
@@ -89,7 +92,31 @@ trait BotRuleSetMenu
         $text = trim($text);
         $card = $draft['card'];
         $ok = false;
-        if ($field === 'name') {
+        if ($field === 'links' && $text === '-') {
+            $draft['step'] = 'edit';
+            $this->ruleEditor($draft);
+            return;
+        }
+        if ($field === 'process' || $field === 'package') {
+            if ($text === '-') {
+                $this->ruleEditor($draft);
+                return;
+            }
+            $items = preg_split('/[,\r\n]+/', $text, -1, PREG_SPLIT_NO_EMPTY);
+            if ($items && $draft['step'] === $field) {
+                foreach ($items as $item) {
+                    $name = trim($item);
+                    if (!$this->validAppName($field, $name)) {
+                        $this->send($this->input['chat'], $this->i18n('rs bad app'));
+                        $this->askRuleField($draft, $field);
+                        return;
+                    }
+                    $card[$field][$name] ??= true;
+                }
+                $draft['appPage'] = intdiv(count($card[$field]) - 1, $this->listPageSize());
+                $ok = true;
+            }
+        } elseif ($field === 'name') {
             $ok = $this->validRuleName($text);
             $card['name'] = $text;
         } elseif ($field === 'seconds') {
@@ -181,6 +208,28 @@ trait BotRuleSetMenu
                 $categories[$category] = true;
             }
         }
+        if ($step === 'process' || $step === 'package') {
+            $page = $draft['appPage'] ?? 0;
+            $items = $card[$step] ?? [];
+            $size = $this->listPageSize();
+            $pages = max(1, (int) ceil(count($items) / $size));
+            $page = min($page, $pages - 1);
+            $text[] = ucfirst($step) . ' · ' . count($items);
+            $text[] = $this->i18n('rs edit apps');
+            $rows[] = [$button($this->i18n('add'), 'field', $step)];
+            foreach (array_slice(array_keys($items), $page * $size, $size, true) as $index => $item) {
+                $rows[] = [
+                    $button($this->i18n($items[$item] ? 'on' : 'off') . " $item", 'flip', (string) $index),
+                    $button('✖', 'drop', (string) $index),
+                ];
+            }
+            if ($pages > 1) {
+                $rows[] = $this->pageButtons("/rs page $token", $page, $pages);
+            }
+            $rows[] = [$button($this->i18n('back'), 'step', 'edit')];
+            $this->exitPage(implode("\n", $text), $rows);
+            return;
+        }
         $text[] = 'Happ · ' . ($categories ? implode(', ', array_keys($categories)) : '—');
         $tag = $this->rsTargetLabel($card['target']);
         if ($step === 'second') {
@@ -210,16 +259,30 @@ trait BotRuleSetMenu
             foreach (['srs', 'mrs'] as $kind) {
                 $has = isset($card['links'][$kind]);
                 $line = [$button(($has ? '✏️ ' : '+ ') . strtoupper($kind), 'field', $kind)];
-                if ($has && count($card['links']) > 1) {
+                if ($has && (count($card['links']) > 1 || !empty($card['process']) || !empty($card['package']))) {
                     $line[] = $button('✖ ' . strtoupper($kind), 'unlink', $kind);
                 }
                 $rows[] = $line;
+            }
+            $rows[] = [
+                $button('Process · ' . count($card['process'] ?? []), 'step', 'process'),
+                $button('Package · ' . count($card['package'] ?? []), 'step', 'package'),
+            ];
+            if (!empty($card['process']) || !empty($card['package'])) {
+                $text[] = $this->i18n('rs apps');
+                if ($this->serverTarget($card['target'])) {
+                    $text[] = $this->i18n('rs app access');
+                }
             }
             if (isset($card['links']['mrs']) && !$this->serverTarget($card['target'])) {
                 $rows[] = [$button('MRS · ' . $card['behavior'], 'behavior')];
             }
             $time = $card['seconds'] % 3600 ? $card['seconds'] . 's' : ($card['seconds'] / 3600) . 'h';
-            $rows[] = [$button('→ ' . $tag, 'step', 'exit'), $button('⏱ ' . $time, 'step', 'time')];
+            $line = [$button('→ ' . $tag, 'step', 'exit')];
+            if ($card['links']) {
+                $line[] = $button('⏱ ' . $time, 'step', 'time');
+            }
+            $rows[] = $line;
             $row = [$button($this->i18n('rs save'), 'save')];
             if ($draft['revision'] !== null) {
                 $row[] = $this->rsButton($this->i18n('delete'), 'remove', $draft['revision']);
@@ -247,11 +310,25 @@ trait BotRuleSetMenu
         $draft = $_SESSION['ruleDraft'][1];
         unset($_SESSION['ruleDraft']);
         $card = &$draft['card'];
-        if ($action === 'field' && in_array($arg, ['srs', 'mrs', 'seconds', 'name'], true)) {
+        $step = $draft['step'];
+        $apps = in_array($step, ['process', 'package'], true);
+        if ($action === 'field' && (in_array($arg, ['srs', 'mrs', 'seconds', 'name'], true) || ($apps && $step === $arg))) {
             $this->askRuleField($draft, $arg);
             return;
         }
-        if ($action === 'step' && in_array($arg, ['target', 'exit', 'time', 'edit'], true)) {
+        if ($apps && $action === 'page' && preg_match('/^[0-9]{1,8}$/D', $arg)) {
+            $draft['appPage'] = (int) $arg;
+        } elseif ($apps && in_array($action, ['flip', 'drop'], true) && preg_match('/^[0-9]{1,8}$/D', $arg)) {
+            $entry = array_keys($card[$step] ?? [])[(int) $arg] ?? null;
+            if ($entry !== null) {
+                if ($action === 'flip') {
+                    $card[$step][$entry] = !$card[$step][$entry];
+                } else {
+                    unset($card[$step][$entry]);
+                }
+            }
+        } elseif ($action === 'step' && in_array($arg, ['target', 'exit', 'time', 'edit', 'process', 'package'], true)) {
+            $draft['appPage'] = 0;
             $draft['step'] = $arg;
         } elseif ($action === 'choose' && in_array($arg, $this->rsChoices(), true)) {
             $card['target'] = $arg;
@@ -259,7 +336,7 @@ trait BotRuleSetMenu
         } elseif ($action === 'interval' && in_array($arg, ['6h', '12h', '24h'], true)) {
             $card['seconds'] = $this->ruleSeconds($arg);
             $draft['step'] = 'edit';
-        } elseif ($action === 'unlink' && count($card['links']) > 1) {
+        } elseif ($action === 'unlink' && (count($card['links']) > 1 || !empty($card['process']) || !empty($card['package']))) {
             unset($card['links'][$arg]);
         } elseif ($action === 'behavior') {
             $card['behavior'] = $card['behavior'] === 'domain' ? 'ipcidr' : 'domain';

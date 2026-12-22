@@ -113,16 +113,16 @@
     "rules": [
         {
             "type": "RULE-SET",
-            "name": "tun0guard",
-            "action": "REJECT"
-        },
-        {
-            "type": "RULE-SET",
             "list": "~block~",
             "action": "REJECT",
             "interval": 60,
             "behavior": "classical",
             "name": "block"
+        },
+        {
+            "type": "RULE-SET",
+            "name": "tun0guard",
+            "action": "REJECT"
         },
         {
             "type": "RULE-SET",

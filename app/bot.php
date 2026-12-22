@@ -11,6 +11,7 @@ require_once __DIR__ . '/bot/xray.php';
 require_once __DIR__ . '/bot/subscriptions.php';
 require_once __DIR__ . '/bot/lists.php';
 require_once __DIR__ . '/bot/rulesets.php';
+require_once __DIR__ . '/bot/app_routes.php';
 require_once __DIR__ . '/bot/torrents.php';
 require_once __DIR__ . '/bot/ruleset_menu.php';
 require_once __DIR__ . '/bot/happ.php';
@@ -38,6 +39,7 @@ class Bot
         BotSubscription,
         BotLists,
         BotRuleSets,
+        BotAppRoutes,
         BotTorrents,
         BotRuleSetMenu,
         BotHapp,

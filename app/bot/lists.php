@@ -22,7 +22,12 @@ trait BotLists
             if (!empty($s = trim($v))) {
                 if ($type === 'rulessetlist' && str_starts_with($s, 'card;')) {
                     $row = str_getcsv($s, ';', '"', '');
-                    if (count($row) !== 8 || !in_array($row[1], ['0', '1'], true)) {
+                    $apps = [];
+                    if (count($row) === 10) {
+                        $apps = ['process' => json_decode($row[8], true), 'package' => json_decode($row[9], true)];
+                    }
+                    if (!in_array(count($row), [8, 10], true) || !in_array($row[1], ['0', '1'], true)
+                        || ($apps && (!is_array($apps['process']) || !is_array($apps['package'])))) {
                         $this->send($this->input['chat'], $this->i18n('rs invalid'));
                         return $this->xtlsrulesset();
                     }
@@ -30,7 +35,7 @@ trait BotLists
                         'enabled' => (bool) $row[1], 'name' => $row[2], 'target' => $row[3],
                         'seconds' => $this->ruleSeconds($row[4]), 'behavior' => $row[5],
                         'links' => array_filter(['srs' => $row[6], 'mrs' => $row[7]]),
-                    ];
+                    ] + array_filter($apps);
                     continue;
                 }
                 $t = explode(';', $s);
@@ -289,8 +294,13 @@ trait BotLists
             foreach ($domains as $k => $v) {
                 if ($type === 'rulessetlist' && is_array($v)) {
                     $file = fopen('php://temp', 'w+');
-                    fputcsv($file, ['card', (int) $v['enabled'], $v['name'], $v['target'], $v['seconds'],
-                        $v['behavior'], $v['links']['srs'] ?? '', $v['links']['mrs'] ?? ''], ';', '"', '');
+                    $row = ['card', (int) $v['enabled'], $v['name'], $v['target'], $v['seconds'],
+                        $v['behavior'], $v['links']['srs'] ?? '', $v['links']['mrs'] ?? ''];
+                    if (!empty($v['process']) || !empty($v['package'])) {
+                        $row[] = json_encode($v['process'] ?? [], JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
+                        $row[] = json_encode($v['package'] ?? [], JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
+                    }
+                    fputcsv($file, $row, ';', '"', '');
                     rewind($file);
                     $text .= stream_get_contents($file);
                     fclose($file);

@@ -18,6 +18,12 @@ if (!function_exists('yaml_emit')) {
     function yaml_emit($value) { return json_encode($value); }
 }
 
+if (!class_exists('CURLStringFile')) {
+    class CURLStringFile {
+        public function __construct(public string $data, public string $postname, public string $mime) {}
+    }
+}
+
 class RulesTestBot extends Bot
 {
     public array $xr;
@@ -58,6 +64,9 @@ class RulesTestBot extends Bot
     }
     public function request($method, $data, $json_header = 0)
     {
+        if ($method === 'sendDocument') {
+            $this->csv = $data['document']->data;
+        }
         $rows = json_decode($data['reply_markup'] ?? '{}', true)['inline_keyboard'] ?? [];
         if ($rows) {
             $this->buttons = array_column(array_merge(...$rows), 'text', 'callback_data');
@@ -255,4 +264,142 @@ $b->tap('step', 'exit');
 $b->tap('choose', 'block');
 $b->tap('save');
 check('client-only BLOCK', $happ($uid)['BlockSites'] === ['geosite:youtube']);
+
+// Add apps to a card with no URLs, then to a card with both formats.
+$b->deleteYes('rulessetlist');
+$withoutApps = $b->getPacConf();
+$b->ruleName('Browsers');
+$b->respond('-');
+$b->tap('step', 'process');
+$b->tap('field', 'process');
+$b->respond("chrome.exe, BAD,REJECT,not/a/process");
+$b->respond("chrome.exe, Firefox.exe\nother.exe");
+$b->tap('flip', '1');
+$b->tap('drop', '2');
+$b->tap('step', 'edit');
+$b->tap('step', 'package');
+$b->tap('field', 'package');
+$b->respond('com.android.chrome, org.mozilla.firefox');
+$b->tap('flip', '1');
+$b->tap('step', 'edit');
+$b->tap('step', 'exit');
+$b->tap('choose', 'warp');
+$oldStarts = $b->starts;
+$b->tap('save');
+$apps = $list();
+$browser = array_key_first($apps);
+check('app-only card, literal names, toggles, no provider', $apps[$browser]['links'] === []
+    && $apps[$browser]['process'] === ['chrome.exe' => true, 'Firefox.exe' => false]
+    && $apps[$browser]['package'] === ['com.android.chrome' => true, 'org.mozilla.firefox' => false]
+    && $b->calls === $fetches && $b->starts === $oldStarts + 1);
+$b->refreshRuleSets();
+check('no refresh for local criteria', $b->calls === $fetches);
+$b->tap('open');
+$b->tap('field', 'srs');
+$b->respond($s);
+$b->tap('field', 'mrs');
+$b->respond($m);
+$b->tap('save');
+check('attach links later', count($list()[$browser]['links']) === 2 && $list()[$browser]['process'] === $apps[$browser]['process']);
+$b->tap('open');
+$b->tap('unlink', 'srs');
+$b->tap('unlink', 'mrs');
+$b->tap('save');
+check('remove both links without losing apps', $list() === $apps && empty($happ($uid)['ProxySites']));
+$b->exportList('rulessetlist');
+$export = $b->csv;
+$b->deleteYes('rulessetlist');
+check('removing last forced app retires UUIDs', empty($b->xr['inbounds'][0]['settings']['clients'][0]['appIds']));
+$b->importListFile('', 'rulessetlist');
+$restoredApps = array_values($list())[0];
+check('app CSV includes disabled items', $restoredApps == $apps[$browser]
+    && $restoredApps['process'] === $apps[$browser]['process'] && $restoredApps['package'] === $apps[$browser]['package']);
+$appOnlyPac = $b->getPacConf();
+$b->applyBackup(['pac' => $withoutApps], true);
+check('PAC-only restore revokes old app profiles', empty($b->xr['inbounds'][0]['settings']['clients'][0]['appIds'])
+    && !in_array('app-warp', array_column($b->xr['routing']['rules'], 'ruleTag'), true));
+$b->applyBackup(['pac' => $appOnlyPac], true);
+check('restore of app-only PAC creates usable profiles', !empty($b->xr['inbounds'][0]['settings']['clients'][0]['appIds']['warp']));
+$prior = $list();
+$b->csv = str_replace('chrome.exe', 'chrome.exe,REJECT', $export);
+$b->importListFile('', 'rulessetlist');
+check('invalid app CSV cannot inject rules', $list() === $prior);
+
+$b->ruleName('Video');
+$b->respond("$m $s");
+$b->tap('choose', 'node-DE');
+$b->tap('interval', '6h');
+$b->tap('step', 'process');
+$b->tap('field', 'process');
+$b->respond('player.exe');
+$b->tap('step', 'edit');
+$b->tap('save');
+$video = array_key_last($list());
+$tags = array_column($b->xr['routing']['rules'], 'ruleTag');
+check('Xray list overrides app, then user and default',
+    in_array('app-warp', $tags, true) && in_array('app-node-DE', $tags, true)
+    && array_search("$video-ip", $tags) < array_search('app-warp', $tags)
+    && array_search('app-warp', $tags) < array_search('user-warp', $tags));
+$ids = $b->xr['inbounds'][0]['settings']['clients'][0]['appIds'];
+check('distinct UUID per exit', count(array_unique([...array_values($ids), $uid])) === 3);
+$collision = $b->xr;
+$collision['inbounds'][0]['settings']['clients'][0]['appIds']['warp'] = $uid;
+try {
+    $b->xrayNormalize($collision);
+    check('app credential collision rejected', false);
+} catch (InvalidArgumentException $e) {
+    check('app credential collision rejected', $e->getMessage() === 'Invalid application UUID');
+}
+$b->setPacConf(['outbound' => 'MyProxy', 'includelist' => ['pac.example' => true]] + $b->getPacConf());
+$cl = $b->profile('cl', $uid);
+$si = $b->profile('si', $uid);
+$clRules = array_map(fn($line) => str_replace(' ', '', $line), $cl['rules']);
+$siRules = $si['route']['rules'];
+$siApps = array_values(array_filter($siRules, fn($r) => isset($r['process_name']) || isset($r['package_name'])));
+$clApp = array_search('PROCESS-NAME,chrome.exe,app-WARP', $clRules, true);
+check('strict pcgate, MRS and explicit exits before apps, then PAC and MATCH', $clApp !== false
+    && in_array('RULE-SET,pcgate,DIRECT', $clRules, true)
+    && in_array('RULE-SET,server-direct,PROXY', $clRules, true)
+    && array_search('RULE-SET,server-direct,PROXY', $clRules, true) < $clApp
+    && array_slice($clRules, -2) === ['RULE-SET,pac,PROXY', 'MATCH,DIRECT']
+    && array_search('RULE-SET,pcgate,DIRECT', $clRules, true) < $clApp
+    && in_array('RULE-SET,Video-node-DE,PROXY', $clRules, true)
+    && array_search('RULE-SET,Video-node-DE,PROXY', $clRules, true) < $clApp
+    && in_array('PROCESS-NAME,com.android.chrome,app-WARP', $clRules, true)
+    && in_array('PROCESS-NAME,player.exe,app-node-DE', $clRules, true)
+    && !in_array('PROCESS-NAME,Firefox.exe,app-WARP', $clRules, true)
+    && end($clRules) === 'MATCH,DIRECT' && $cl['rule-providers']['pcgate'] === $b->originTemplate('clash')['rule-providers']['pcgate']);
+check('SRS and explicit exits before apps, independent desktop/Android matches, then PAC',
+    $siApps === array_slice($siRules, -4, 3)
+    && array_column(array_slice($siRules, -6, 2), 'rule_set') === [['server-direct'], ['Video-node-DE']]
+    && end($siRules) == ['outbound' => 'MyProxy', 'rule_set' => ['pac']]
+    && $siApps[0]['process_name'] === ['chrome.exe'] && $siApps[1]['package_name'] === ['com.android.chrome']
+    && array_column($siApps, 'outbound') === ['app-WARP', 'app-WARP', 'app-node-DE']
+    && in_array('Video-node-DE', array_column($si['route']['rule_set'], 'tag'), true));
+foreach (['cl' => $cl['proxies'], 'si' => $si['outbounds']] as $type => $profiles) {
+    $proxies = array_column($profiles, null, $type === 'cl' ? 'name' : 'tag');
+    check("$type reuses the main VLESS endpoint and keeps node credentials private",
+        $proxies['MyProxy']['uuid'] === $uid && $proxies['app-WARP']['uuid'] === $ids['warp']
+        && $proxies['app-node-DE']['uuid'] === $ids['node-DE']
+        && $proxies['app-node-DE']['server'] === $proxies['MyProxy']['server']
+        && !str_contains(json_encode($profiles), 'exit.example.net'));
+}
+$b->ruleName('Private');
+$b->respond('-');
+$b->tap('step', 'package');
+$b->tap('field', 'package');
+$b->respond('org.example.private');
+$b->tap('step', 'edit');
+$b->tap('step', 'exit');
+$b->tap('choose', 'direct');
+$before = $b->starts;
+$b->tap('save');
+check('app DIRECT stays local', $b->starts === $before && in_array('PROCESS-NAME, org.example.private, DIRECT', $b->profile('cl', $uid)['rules'], true));
+unset($b->xr['exitRules']);
+$siRules = $b->profile('si', $uid)['route']['rules'];
+$clRules = $b->profile('cl', $uid)['rules'];
+check('application overrides plain PAC even without any explicit exit providers',
+    array_slice($clRules, -3) === ['PROCESS-NAME, org.example.private, DIRECT', 'RULE-SET, pac, PROXY', 'MATCH, DIRECT']
+    && array_slice($siRules, -2)[0]['package_name'] === ['org.example.private']
+    && end($siRules) == ['outbound' => 'MyProxy', 'rule_set' => ['pac']]);
 done();

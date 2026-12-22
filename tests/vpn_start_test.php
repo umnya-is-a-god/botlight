@@ -10,8 +10,14 @@ if (bot_config()['key'] !== '12345:test' || is_file('/certs/cert_public')) {
     exit(1);
 }
 
+// Keep output buffered while subscription() sets its response headers.
+ob_start();
 $bot = new class('12345:test', $i) extends Bot {
     public function request($method, $data, $json_header = 0) { return ['ok' => true]; }
+    public function testRules(array $list): void
+    {
+        $this->commitRuleList($this->getPacConf()['rulessetlist'] ?? [], $list);
+    }
 };
 $bot->input = ['chat' => 1, 'from' => 1, 'message_id' => 1, 'callback_id' => 1];
 function expectStatus(bool $ok, string $step): void
@@ -21,6 +27,56 @@ function expectStatus(bool $ok, string $step): void
         exit(1);
     }
 }
+// Check the generated process rule with the actual sing-box binary in the
+// PHP image. Keep the whole connection on loopback. A second rule rejects
+// all traffic that misses the process match.
+function checkProcessRoute(array $profile, string $alias): bool
+{
+    $routes = array_values(array_filter($profile['route']['rules'], fn($r) => isset($r['process_name'])));
+    $tag = $routes[0]['outbound'] ?? '';
+    $out = array_column($profile['outbounds'], null, 'tag');
+    if (($out[$tag]['uuid'] ?? null) !== $alias) {
+        return false;
+    }
+    $target = stream_socket_server('tcp://127.0.0.1:0');
+    $port = (int) explode(':', stream_socket_get_name($target, false))[1];
+    $cfg = [
+        'log' => ['level' => 'debug'],
+        'inbounds' => [['type' => 'socks', 'listen' => '127.0.0.1', 'listen_port' => 18963]],
+        'outbounds' => [['type' => 'direct', 'tag' => $tag]],
+        'route' => ['rules' => [$routes[0], ['network' => 'tcp', 'action' => 'reject']]],
+    ];
+    $file = tempnam('/tmp', 'process-route');
+    file_put_contents($file, json_encode($cfg, JSON_THROW_ON_ERROR));
+    $proc = proc_open(['sing-box', 'run', '-c', $file], [], $pipes);
+    try {
+        for ($i = 0; $i < 50; $i++) {
+            $s = @stream_socket_client('tcp://127.0.0.1:18963', $errno, $errstr, 0.3);
+            if ($s) {
+                stream_set_timeout($s, 2);
+                fwrite($s, "\x05\x01\x00");
+                if (fread($s, 2) !== "\x05\x00") {
+                    return false;
+                }
+                fwrite($s, "\x05\x01\x00\x01" . inet_pton('127.0.0.1') . pack('n', $port) . 'local');
+                $peer = @stream_socket_accept($target, 3);
+                if (!$peer) {
+                    return false;
+                }
+                stream_set_timeout($peer, 2);
+                return fread($peer, 5) === 'local';
+            }
+            usleep(50000);
+        }
+        return false;
+    } finally {
+        proc_terminate($proc);
+        proc_close($proc);
+        unlink($file);
+        fclose($target);
+    }
+}
+
 $menu = fn() => $bot->menu(return: true)[0];
 $first = $menu();
 expectStatus(str_contains($first, '🟡 Vless') && str_contains($first, '🟡 OpenConnect'), 'fresh installation waits for setup');
@@ -28,6 +84,25 @@ $empty = $bot->getXray();
 $active = $empty;
 $active['inbounds'][0]['settings']['clients'][] = ['email' => 'fixture', 'id' => $bot->uuid()];
 expectStatus($bot->xrayApplyUsers($active) && $bot->xrayRunning() && str_contains($menu(), '🟢 Vless'), 'first user starts Xray');
+
+$bot->testRules(['rs123456789abc' => [
+    'enabled' => true, 'name' => 'Test', 'target' => 'server-direct', 'seconds' => 86400,
+    'behavior' => 'domain', 'links' => [], 'process' => [basename(readlink('/proc/self/exe')) => true],
+]]);
+$clients = $bot->getXray()['inbounds'][0]['settings']['clients'];
+$primary = $clients[0]['id'];
+$alias = $clients[0]['appIds']['server-direct'] ?? '';
+$runtimeIds = fn() => array_column(bot_read_json('/data/xray/xray.json')['inbounds'][0]['settings']['clients'], 'id');
+expectStatus($alias !== '' && $alias !== $primary && count($clients) === 1
+    && $runtimeIds() === [$primary, $alias] && $bot->xrayRunning(), 'one visible user with a working application profile');
+$_GET = ['s' => $primary, 't' => 'si'];
+ob_start();
+$bot->subscription();
+$profile = json_decode(ob_get_clean(), true, 512, JSON_THROW_ON_ERROR);
+$_GET = [];
+expectStatus(checkProcessRoute($profile, $alias), 'sing-box identifies the running PHP process and uses the generated route');
+$bot->testRules([]);
+expectStatus($runtimeIds() === [$primary] && $bot->xrayRunning(), 'removing app rule also removes its Xray identity');
 expectStatus($bot->xrayApplyUsers($empty) && str_contains($menu(), '🟡 Vless'), 'last user removed returns Xray to idle');
 
 $bot->chocpass('fixture-password');
