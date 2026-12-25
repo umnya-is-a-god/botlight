@@ -111,6 +111,7 @@ case "$kind" in
             'k=$(xray x25519 | sed -n "s/^Private\s\?[Kk]ey: *//p") && [ -n "$k" ] && jq --arg k "$k" ".inbounds[0].streamSettings = {network: \"tcp\", security: \"reality\", realitySettings: {dest: \"www.example.com:443\", serverNames: [\"www.example.com\"], privateKey: \$k, shortIds: [\"a1b2c3d4\"]}}" /c/xray.json > /tmp/r.json && xray run -test -config /tmp/r.json'
         ;;
     oc)
+        check 'talloc includes the CVE-2026-151236 fix' "apk info -e 'talloc>=2.6.0-r0'"
         check 'ocserv accepts the template, workers isolated' \
             'mkdir -p /etc/ocserv && cp /c/ocserv.passwd /etc/ocserv/ && sed "s/^isolate-workers.*/isolate-workers = true/" /c/ocserv.conf > /tmp/oc.conf && ocserv -t -c /tmp/oc.conf'
         # the bot reads the sessions with occtl (Bot::ocTraffic)

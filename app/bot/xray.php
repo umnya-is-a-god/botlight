@@ -467,6 +467,10 @@ trait BotXray
 
     public function qrXray($i, $s = false)
     {
+        // An older message can still have a QR button after certificate removal.
+        if (!$this->nginxGetTypeCert() || ($s == 2 && ($this->getPacConf()['transport'] ?? '') === 'xhttp')) {
+            return $this->userXr($i);
+        }
         $link    = $this->linkXray($i, $s);
         // /app is read-only; a name of its own for each picture
         $qr_file = tempnam(sys_get_temp_dir(), 'qr');
@@ -565,14 +569,13 @@ trait BotXray
         $c      = $this->getXray();
         $pac    = $this->getPacConf();
         $domain = $this->getDomain(($pac['transport'] ?? null) != 'Reality');
-        $scheme = empty($this->nginxGetTypeCert()) ? 'http' : 'https';
         $hash   = $this->getHashBot();
         $client = $c['inbounds'][0]['settings']['clients'][$i];
         $uid    = $this->xrUid($client);
-        $si     = $this->subLink($scheme, $domain, 'si', $uid);
 
         switch ($s) {
             case 2:
+                $si = $this->subLink($domain, 'si', $uid);
                 return "sing-box://import-remote-profile/?url={$si}#" . rawurlencode((string) $client['email']);
 
             default:
@@ -629,13 +632,13 @@ trait BotXray
      * base64url JSON. Links of earlier versions (base64 of a PHP array)
      * are still read by index.php.
      */
-    public function subLink(string $scheme, string $domain, string $type, string $uid, ?string $rule = null): string
+    public function subLink(string $domain, string $type, string $uid, ?string $rule = null): string
     {
         $p = ['t' => $type, 's' => $uid];
         if ($rule !== null) {
             $p['r'] = $rule;
         }
-        return "$scheme://$domain/pac{$this->getHashBot()}/" . rtrim(strtr(base64_encode(json_encode($p, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE)), '+/', '-_'), '=');
+        return "https://$domain/pac{$this->getHashBot()}/" . rtrim(strtr(base64_encode(json_encode($p, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE)), '+/', '-_'), '=');
     }
 
     // an Xray user's own id: the one in "off" while switched off
@@ -1231,7 +1234,7 @@ trait BotXray
         $pac['singtemplates']  = $this->getTemplates('sing');
         $pac['clashtemplates'] = $this->getTemplates('clash');
         $domain = $this->getDomain(($pac['transport'] ?? null) != 'Reality');
-        $scheme = empty($this->nginxGetTypeCert()) ? 'http' : 'https';
+        $subscriptions = (bool) $this->nginxGetTypeCert();
         $hash   = $this->getHashBot();
 
         $name   = rawurlencode((string) ($c['email'] ?? ''));
@@ -1242,24 +1245,27 @@ trait BotXray
         // While disabled, id is a temporary placeholder. Only the original
         // UUID (or its replacement after renewal) works when re-enabled.
         $uid = $this->xrUid($c);
-        $si = $this->subLink($scheme, $domain, 'si', $uid);
-        $cl = $this->subLink($scheme, $domain, 'cl', $uid);
-
         $text[] = "\nVless:\n<pre><code>{$this->linkXray($i)}</code></pre>";
-        if ($sing) {
-            $text[] = "\nSing-box:\n<pre><code>$si</code></pre>";
+        if ($subscriptions) {
+            if ($sing) {
+                $si = $this->subLink($domain, 'si', $uid);
+                $text[] = "\nSing-box:\n<pre><code>$si</code></pre>";
+            }
+            $cl = $this->subLink($domain, 'cl', $uid);
+            $text[] = "\nMihomo:\n<pre><code>$cl</code></pre>";
+            $text[] = "\nHapp:\n<pre><code>https://{$domain}/pac$hash?t=hp&s=$uid</code></pre>";
+        } else {
+            $text[] = "\n" . $this->i18n('subscription certificate required');
         }
-        $text[] = "\nMihomo:\n<pre><code>$cl</code></pre>";
-        $text[] = "\nHapp:\n<pre><code>$scheme://{$domain}/pac$hash?t=hp&s=$uid</code></pre>";
         $text[] = '';
         if (!empty($c['off'])) {
             $text[] = $this->i18n('profile disabled');
-        } else {
+        } elseif ($subscriptions) {
             if ($sing) {
-                $text[] = "<a href='$scheme://{$domain}/pac$hash?t=si&r=si&s=$uid#$name'>import://sing-box</a>";
+                $text[] = "<a href='https://{$domain}/pac$hash?t=si&r=si&s=$uid#$name'>import://sing-box</a>";
             }
-            $text[] = "<a href='$scheme://{$domain}/pac$hash?t=cl&r=c&s=$uid#$name'>import://mihomo</a>";
-            $text[] = "<a href='$scheme://{$domain}/pac$hash?t=hp&r=hp&s=$uid#$name'>import://happ</a>";
+            $text[] = "<a href='https://{$domain}/pac$hash?t=cl&r=c&s=$uid#$name'>import://mihomo</a>";
+            $text[] = "<a href='https://{$domain}/pac$hash?t=hp&r=hp&s=$uid#$name'>import://happ</a>";
         }
 
         $st       = $this->getXrayStats();
@@ -1278,7 +1284,7 @@ trait BotXray
                 'callback_data' => "/resetXrUser $uid",
             ],
         ];
-        if (empty($c['off'])) {
+        if ($subscriptions && empty($c['off'])) {
             $data[] = array_values(array_filter([
                 $sing ? [
                     'text'    => $this->i18n('singbox'),
@@ -1303,12 +1309,12 @@ trait BotXray
             ],
         ]));
         $data[] = array_values(array_filter([
-            $sing ? [
+            $subscriptions && $sing ? [
                 'text'          => $this->i18n('qr singbox'),
                 'callback_data' => "/qrXray $uid 2",
             ] : null,
             [
-                'text'          => $this->i18n('new subscription link'),
+                'text'          => $this->i18n($subscriptions ? 'new subscription link' : 'new vless link'),
                 'callback_data' => "/newSubXr $uid",
             ],
         ]));

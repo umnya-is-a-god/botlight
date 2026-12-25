@@ -559,12 +559,11 @@ trait BotSubscription
         }
         $pac["{$type}templates"] = $this->getTemplates($type);
         $domain = $this->requestDomain($pac);
-        $scheme = empty($this->nginxGetTypeCert()) ? 'http' : 'https';
         $hash   = $this->getHashBot();
 
         if (!empty($_GET['r'])) {
-            $si = $this->subLink($scheme, $domain, 'si', $uid);
-            $cl = $this->subLink($scheme, $domain, 'cl', $uid);
+            $si = $this->subLink($domain, 'si', $uid);
+            $cl = $this->subLink($domain, 'cl', $uid);
             switch ($_GET['r']) {
                 case 'si':
                     header("Location: sing-box://import-remote-profile/?url=$si");
@@ -751,7 +750,7 @@ trait BotSubscription
         if ($type === 'sing') {
             $c['route'] = $this->addRuleSet($c['route'], $uid, $domain);
         } else {
-            $c = $this->addClashRuleSet($c, $uid, $domain);
+            $c = $this->addClashRuleSet($c, $uid, $domain, (bool) $routes);
         }
         if ($requested === '') {
             try {
@@ -857,12 +856,9 @@ trait BotSubscription
                 // Both formats are served from the same tested snapshot.
                 $cache ??= $this->ruleCache();
                 $behavior = $cache[$id]['behavior'] ?? $behavior;
-                $url = $this->subLink('https', $domain, $format === 'srs' ? 'si' : 'cl', $uid, "ruleset.$id");
+                $url = $this->subLink($domain, $format === 'srs' ? 'si' : 'cl', $uid, "ruleset.$id");
                 $name .= '-' . ($type === 'warp' ? 'WARP' : $type);
                 $type = 'proxy';
-            }
-            if ($type === 'proxy' && $format === 'srs') {
-                $type = ($pac['outbound'] ?? '') ?: 'proxy';
             }
             $tag = preg_match('/^[0-9]+$/D', $name) ? "rs-$name" : $name;
             for ($n = 2; isset($used[$tag]) || str_starts_with($tag, 'node-'); $n++) {
@@ -873,10 +869,21 @@ trait BotSubscription
         }
     }
 
-    public function addClashRuleSet($c, string $uid = '', string $domain = '')
+    public function addClashRuleSet($c, string $uid = '', string $domain = '', bool $hasExits = false)
     {
         $p = $this->getPacConf();
         if (!empty($c['add-rule-providers'])) {
+            // Lists take precedence over ordinary PAC even with no apps.
+            // An unsplit custom PAC can still carry explicit exit rules.
+            $c['rules'] ??= [];
+            $at = count($c['rules']);
+            foreach ($c['rules'] as $i => $rule) {
+                if ($this->plainClashPac($rule, $hasExits)
+                    || in_array(strtoupper($rule['type'] ?? $rule[0] ?? ''), ['MATCH', 'FINAL'], true)) {
+                    $at = $i;
+                    break;
+                }
+            }
             $reserved = array_merge(array_keys($c['rule-providers'] ?? []), array_column($c['rules'] ?? [], 'name'));
             foreach ($this->clientRuleSets($p, 'mrs', $uid, $domain, $reserved) as $name => $set) {
                 [$type, $behavior, $time, $url, $format] = $set;
@@ -896,8 +903,9 @@ trait BotSubscription
                     'behavior' => $behavior,
                     'format'   => $format === 'mrs' ? 'mrs' : 'yaml',
                 ];
-                $at = in_array($target, ['REJECT', 'REJECT-DROP'], true) ? 0 : max(0, count($c['rules']) - 1);
-                array_splice($c['rules'], $at, 0, [['RULE-SET', $name, $target]]);
+                $position = in_array($target, ['REJECT', 'REJECT-DROP'], true) ? 0 : $at;
+                array_splice($c['rules'], $position, 0, [['RULE-SET', $name, $target]]);
+                $at++;
             }
         }
         unset($c['add-rule-providers']);
@@ -929,8 +937,6 @@ trait BotSubscription
     public function clashRules($c, $uid, $domain)
     {
         $tmp    = [];
-        $scheme = empty($this->nginxGetTypeCert()) ? 'http' : 'https';
-        $hash   = $this->getHashBot();
         foreach ($c['rules'] as $v) {
             if (array_key_exists('list', $v)) {
                 if (($v['type'] ?? null) == 'RULE-SET') {
@@ -940,7 +946,7 @@ trait BotSubscription
                     }
                     $c['rule-providers'][$v['name']] = [
                         'type'     => 'http',
-                        'url'      => $this->subLink($scheme, $domain, 'cl', $uid, $v['exitSource'] ?? $v['name']),
+                        'url'      => $this->subLink($domain, 'cl', $uid, $v['exitSource'] ?? $v['name']),
                         'interval' => $v['interval'],
                         'behavior' => $v['behavior'],
                         'format'   => 'yaml',
@@ -1083,6 +1089,10 @@ trait BotSubscription
             $p = $this->getPacConf();
             foreach ($this->clientRuleSets($p, 'srs', $uid, $domain, $reserved) as $k => $set) {
                 [$type, , $time, $url] = $set;
+                // "proxy" refers to the main tag in both old rows and cards.
+                if ($type === 'proxy') {
+                    $type = ($p['outbound'] ?? '') ?: 'proxy';
+                }
                 if (!isset($t[$type])) {
                     continue;
                 }
@@ -1182,8 +1192,6 @@ trait BotSubscription
     public function createRuleSet($route, $uid, $domain)
     {
         $ruleset = [];
-        $scheme  = empty($this->nginxGetTypeCert()) ? 'http' : 'https';
-        $hash   = $this->getHashBot();
 
         foreach ($route['rules'] as $k => $v) {
             if (!empty($v['createruleset'])) {
@@ -1193,7 +1201,7 @@ trait BotSubscription
                     }
                     $ruleset[] = [
                         "tag"             => $r['name'],
-                        "url"             => $this->subLink($scheme, $domain, 'si', $uid, $r['exitSource'] ?? $r['name']),
+                        "url"             => $this->subLink($domain, 'si', $uid, $r['exitSource'] ?? $r['name']),
                         "update_interval" => $r['interval'],
                         "type"            => "remote",
                         "format"          => "binary",

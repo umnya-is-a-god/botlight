@@ -5,13 +5,15 @@ rm -f /run/xray.pid /run/xray.restart /run/xray.ready
 # Egress filter: Xray clients must not reach the server's internal networks
 # or the host. Xray's routing already blocks private destination IPs; this
 # also covers domains that resolve to private addresses (DNS rebinding,
-# docker service names). Allowed: replies, loopback (Docker DNS, stats API),
-# the WARP socks proxy and nginx as the Reality "self" destination.
+# docker service names). Allowed: replies, loopback (stats API), AdGuard
+# DNS, the WARP socks proxy and nginx as the Reality "self" destination.
 # If the filter cannot be set, Xray is not started (/tmp/fw_failed).
 fw() {
     iptables -F OUTPUT \
     && iptables -A OUTPUT -o lo -j ACCEPT \
     && iptables -A OUTPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT \
+    && iptables -A OUTPUT -d 10.10.0.5 -p udp --dport 53 -j ACCEPT \
+    && iptables -A OUTPUT -d 10.10.0.5 -p tcp --dport 53 -j ACCEPT \
     && iptables -A OUTPUT -d 10.10.0.13 -p tcp --dport 1080 -j ACCEPT \
     && iptables -A OUTPUT -d 10.10.1.2 -p tcp --dport 443 -j ACCEPT \
     || return 1

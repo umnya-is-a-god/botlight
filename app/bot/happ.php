@@ -25,9 +25,8 @@ trait BotHapp
             exit;
         }
         if (($_GET['r'] ?? '') === 'hp') {
-            $scheme = empty($this->nginxGetTypeCert()) ? 'http' : 'https';
             $domain = $this->requestDomain($pac);
-            header("Location: happ://add/$scheme://$domain/pac{$this->getHashBot()}?t=hp&s=$sid");
+            header("Location: happ://add/https://$domain/pac{$this->getHashBot()}?t=hp&s=$sid");
             exit;
         }
         $routing = $this->happProfile($pac, $sid);

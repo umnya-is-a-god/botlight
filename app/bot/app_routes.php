@@ -127,6 +127,12 @@ trait BotAppRoutes
         return $ids;
     }
 
+    private function plainClashPac(array $rule, bool $hasExits): bool
+    {
+        return ($rule['name'] ?? '') === 'pac' && (!$hasExits || isset($rule['exitSource']))
+            && ($rule['type'] ?? '') === 'RULE-SET' && ($rule['action'] ?? '') === 'PROXY';
+    }
+
     // Append only after the client-specific address rules have been built.
     // Separate process/package entries are alternatives, never an AND.
     private function addAppRoutes(array $c, array $pac, array $client, bool $sing, int $index, bool $hasExits): array
@@ -180,25 +186,23 @@ trait BotAppRoutes
         // destinations mixed into PAC if its provider could not be split.
         $before = $after = [];
         foreach (($sing ? $c['route']['rules'] ?? [] : $c['rules'] ?? []) as $i => $rule) {
-            $provider = $sing ? ($rule['createruleset'][0] ?? []) : $rule;
-            if (($provider['name'] ?? '') === 'pac' && (!$hasExits || isset($provider['exitSource']))) {
-                if ($sing && count($rule['createruleset']) === 1
-                    && ($rule['outbound'] ?? null) === $c[$section][$index][$name]) {
-                    // addRuleSet merges SRS and PAC into one rule. Keep SRS
-                    // in the original slot, and only move the PAC provider.
-                    if (!empty($rule['rule_set'])) {
-                        $remote = $rule;
-                        unset($remote['createruleset']);
-                        $before[] = $remote;
-                        unset($rule['rule_set']);
-                    }
-                    $after[] = $rule;
-                    continue;
+            $provider = $rule['createruleset'][0] ?? [];
+            if ($sing && ($provider['name'] ?? '') === 'pac' && (!$hasExits || isset($provider['exitSource']))
+                && count($rule['createruleset']) === 1 && ($rule['outbound'] ?? null) === $c[$section][$index][$name]) {
+                // addRuleSet merges SRS and PAC into one rule. Keep SRS
+                // in the original slot, and only move the PAC provider.
+                if (!empty($rule['rule_set'])) {
+                    $remote = $rule;
+                    unset($remote['createruleset']);
+                    $before[] = $remote;
+                    unset($rule['rule_set']);
                 }
-                if (!$sing && ($rule['type'] ?? '') === 'RULE-SET' && ($rule['action'] ?? '') === 'PROXY') {
-                    $after[] = $rule;
-                    continue;
-                }
+                $after[] = $rule;
+                continue;
+            }
+            if (!$sing && $this->plainClashPac($rule, $hasExits)) {
+                $after[] = $rule;
+                continue;
             }
             if (!$sing && in_array(strtoupper($rule['type'] ?? $rule[0] ?? ''), ['MATCH', 'FINAL'], true)) {
                 array_push($after, ...array_slice($c['rules'], $i));

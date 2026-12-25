@@ -14,6 +14,7 @@ class ExitTestBot extends Bot
     public array $xr;
     public array $pacData = ['hashbot' => 'demo', 'transport' => 'Reality', 'domain' => 'vpn.example.org'];
     public array $buttons = [];
+    public string $message = '';
     public array $allowedClients = [];
     public array $adClients = [];
     public bool $dotOpen = false;
@@ -54,6 +55,7 @@ class ExitTestBot extends Bot
     public function request($method, $data, $json_header = 0)
     {
         if (isset($data['reply_markup'])) {
+            $this->message = $data['text'] ?? '';
             $this->buttons = json_decode($data['reply_markup'], true)['inline_keyboard'];
         }
         return ['ok' => true];
@@ -137,10 +139,23 @@ $click = function ($value) use ($b) {
     $b->input['callback'] = $value;
     $b->action();
 };
+$b->userXr(0);
+$noCertButtons = json_encode($b->buttons);
+check('no certificate keeps VLESS and hides all subscription entry points',
+    str_contains($b->message, "vless://$uid@") && str_contains($b->message, $b->i18n('subscription certificate required'))
+    && !str_contains($b->message, '/pac') && !str_contains($b->message, 'import://')
+    && !str_contains($noCertButtons, 'qrXray') && !str_contains($noCertButtons, 'web_app'));
+$b->message = '';
+$click("/qrXray $uid 2");
+check('stale QR button returns to the certificate hint', str_contains($b->message, $b->i18n('subscription certificate required')));
+$b->pacData['letsencrypt'] = 'letsencrypt';
 foreach (['Reality', 'Websocket', 'xhttp'] as $transport) {
     $b->pacData['transport'] = $transport;
     $b->userXr(0);
     $rows = array_map(fn($row) => array_column($row, 'callback_data'), $b->buttons);
+    check("$transport subscriptions and imports use only HTTPS",
+        !str_contains($b->message, 'http://') && !str_contains($b->message, $b->i18n('subscription certificate required'))
+        && substr_count($b->message, 'https://vpn.example.org/pacdemo') === ($transport === 'xhttp' ? 4 : 6));
     check("$transport pairs exit and user stats", $rows[0] === ["/ex u$uid", "/resetXrUser $uid"]);
     $links = $transport === 'xhttp' ? ["/newSubXr $uid"] : ["/qrXray $uid 2", "/newSubXr $uid"];
     check("$transport subscription buttons share a row", in_array($links, $rows, true)
@@ -149,12 +164,14 @@ foreach (['Reality', 'Websocket', 'xhttp'] as $transport) {
 $b->pacData['transport'] = 'Reality';
 $disabled = clone $b;
 $qr = $disabled->linkXray(0, 2);
+check('QR embeds HTTPS from the first request', str_starts_with($qr, 'sing-box://import-remote-profile/?url=https://vpn.example.org/pacdemo/'));
 $disabled->xr['inbounds'][0]['settings']['clients'][0]['off'] = $uid;
 $disabled->xr['inbounds'][0]['settings']['clients'][0]['id'] = $b->uuid();
 $disabled->userXr(0);
 check('disabled profile keeps its real links and QR without opening a disabled endpoint',
     str_starts_with($disabled->linkXray(0), "vless://$uid@") && $disabled->linkXray(0, 2) === $qr
     && !str_contains(json_encode($disabled->buttons), 'web_app'));
+unset($b->pacData['letsencrypt']);
 $b->xr['outbounds'][] = $b->parseExit('West_123-ABC', $url);
 $click("/ex u$uid node-West_123-ABC");
 check('mixed-case name can be selected for a user', ($b->xr['inbounds'][0]['settings']['clients'][0]['serverExit'] ?? '') === 'node-West_123-ABC'
@@ -258,6 +275,10 @@ $b->pacData['letsencrypt'] = 'letsencrypt';
 $b->xray();
 check('owner Mini App', in_array($panel . 'exits', array_column(array_column(array_merge(...$b->buttons), 'web_app'), 'url'), true));
 $blocks = clone $b;
+$blocks->pacData['blocklist'] = ['blocked.example.org' => true, '192.0.2.0/24' => true, 'off.org' => false];
+$blockRules = $blocks->xrayNormalize($blocks->xr)['routing']['rules'];
+check('block uses a domain suffix, not a substring, and keeps CIDR separate',
+    $blockRules[2]['domain'] === ['domain:blocked.example.org'] && $blockRules[3]['ip'] === ['192.0.2.0/24']);
 $blocks->pacData['blocklist'] = ['blocked.example.org' => true];
 $blocks->xrayUpdateRules();
 $changes = $blocks->changes;

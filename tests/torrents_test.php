@@ -118,7 +118,7 @@ check('all VLESS users before manual rules, private guard first', $rules[1]['rul
     && $rules[2]['protocol'] === ['bittorrent'] && $rules[3]['domain'] === $domains
     && $rules[2]['inboundTag'] === ['vless_tls'] && $rules[3]['inboundTag'] === ['vless_tls']
     && array_column(array_slice($rules, 2, 2), 'outboundTag') === ['block', 'block']
-    && $rules[4]['domain'] === ['manual.example'] && $rules[5]['outboundTag'] === 'direct');
+    && $rules[4]['domain'] === ['domain:manual.example'] && $rules[5]['outboundTag'] === 'direct');
 check('saved on and not exported to public pool', $b->keyboard['/torrents off'] === 'Block torrents 🟢'
     && !isset(bot_read_json(BOT_DATA . '/web/xray.json')['blockedTrackers'])
     && $b->xrayNormalize($active)['routing'] === $active['routing']

@@ -123,7 +123,9 @@ trait BotExits
         }
         $blocked = array_map('strval', array_keys(array_filter($pac['blocklist'] ?? [])));
         $ips = array_values(array_filter($blocked, [$this, 'validIpOrCidr']));
-        foreach (['domain' => array_values(array_diff($blocked, $ips)), 'ip' => $ips] as $field => $list) {
+        // Bare strings in Xray match substrings. Match the same suffixes as the clients.
+        $blockedDomains = array_map(fn($host) => "domain:$host", array_values(array_diff($blocked, $ips)));
+        foreach (['domain' => $blockedDomains, 'ip' => $ips] as $field => $list) {
             if ($list) {
                 $rules[] = ['type' => 'field', 'outboundTag' => 'block', $field => $list];
             }

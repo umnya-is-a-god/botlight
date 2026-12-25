@@ -141,6 +141,10 @@ jobs:
             test "$(wget -qO- -T 5 http://ng/.well-known/acme-challenge/check)" = ready
           '
           docker compose up -d --quiet-pull --no-build --wait --wait-timeout 120 service oc
+          docker compose exec -T xr sh -ec '
+            test "$(awk "/^nameserver / {print \$2}" /etc/resolv.conf)" = 10.10.0.5
+            nslookup -type=A xr-dns-check.example.org | grep -F 192.0.2.53
+          '
           docker compose exec -T ng nginx -t -q -c /etc/nginx/bot/nginx.conf
           docker compose exec -T up nginx -t -q -c /etc/nginx/bot/upstream.conf
           docker compose exec -T php python3 -IB - < tests/ruleset_source_test.py

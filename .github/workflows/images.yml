@@ -65,6 +65,7 @@ jobs:
           echo "ctx=$ctx" >> "$GITHUB_OUTPUT"
           owner=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
           ref="ghcr.io/$owner/botlight-${{ matrix.image }}:${{ matrix.branch }}"
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
           if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
               echo "$GITHUB_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
           fi
@@ -93,25 +94,27 @@ jobs:
       # stop the image: apk upgrade should have installed the fix. In the
       # programs (Xray, AdGuard Home, sing-box ..., built with Go) they are
       # reported only: their authors fix them, and the new releases come in
-      # by themselves. The report: the run's Summary. A scanner that cannot
-      # run is a warning, not a stop.
+      # by themselves. Also scan the previously published image pulled by
+      # image_inputs.sh on weeks without rebuilds. Never publish unscanned.
       - name: scan
-        if: steps.inputs.outputs.build == 'true'
         env:
           TOKEN: ${{ github.token }}
+          BUILD: ${{ steps.inputs.outputs.build }}
+          REF: ${{ steps.inputs.outputs.ref }}
         run: |
-          image="botlight-test-${{ matrix.image }}"
+          image="$REF"
+          if [ "$BUILD" = true ]; then image="botlight-test-${{ matrix.image }}"; fi
           # the token for GitHub's API (scripts/release.sh) only, not for Trivy
           if ! GITHUB_TOKEN="$TOKEN" sh scripts/release.sh aquasecurity/trivy latest:v 'trivy_{v}_Linux-64bit.tar.gz' /tmp/trivy.tgz \
               || ! tar -xzf /tmp/trivy.tgz -C /tmp trivy; then
-              echo "::warning::${{ matrix.image }}: Trivy could not be downloaded, the image is not scanned"
-              exit 0
+              echo "::error::${{ matrix.image }}: Trivy could not be downloaded, the image is not scanned"
+              exit 1
           fi
-          scan() { /tmp/trivy image --quiet --scanners vuln --severity CRITICAL,HIGH --ignore-unfixed "$@" "$image"; }
+          scan() { /tmp/trivy image --quiet --image-src docker --scanners vuln --severity CRITICAL,HIGH --ignore-unfixed "$@" "$image"; }
           set +e
           scan --pkg-types os --exit-code 3 > /tmp/os.txt 2>&1
           os=$?
-          scan --pkg-types library > /tmp/programs.txt 2>&1
+          scan --pkg-types library --exit-code 4 > /tmp/programs.txt 2>&1
           programs=$?
           set -e
           {
@@ -129,8 +132,15 @@ jobs:
               echo "::error::${{ matrix.image }}: known vulnerabilities with a fix in the Alpine packages, not published (see the Summary)"
               exit 1
           fi
-          if [ "$os" -ne 0 ] || [ "$programs" -ne 0 ]; then
-              echo "::warning::${{ matrix.image }}: Trivy failed, see the Summary"
+          if [ "$programs" -eq 4 ]; then
+              echo "::warning::${{ matrix.image }}: High or Critical library advisories, see the Summary"
+          elif [ "$programs" -ne 0 ]; then
+              echo "::error::${{ matrix.image }}: Library scan failed, see the Summary"
+              exit 1
+          fi
+          if [ "$os" -ne 0 ]; then
+              echo "::error::${{ matrix.image }}: Alpine scan failed, see the Summary"
+              exit 1
           fi
       - name: label program versions
         if: steps.inputs.outputs.build == 'true'

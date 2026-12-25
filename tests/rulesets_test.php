@@ -259,6 +259,28 @@ $rows = $list();
 $entry = reset($rows);
 check('rename and client-only DIRECT', $entry['name'] === 'New name' && $happ($uid)['DirectSites'] === ['geosite:youtube']
     && !isset($happ($uid)['ProxySites']));
+$saved = $b->getPacConf();
+$oldSrs = 'proxy:86400:https://example.org/legacy.srs';
+$withLists = $saved;
+$withLists['outbound'] = 'MyProxy';
+unset($withLists['letsencrypt']);
+$withLists['includelist'] = ['youtube.com' => true];
+$withLists['rulessetlist'][$oldSrs] = true;
+$b->setPacConf($withLists);
+$mihomo = $b->profile('cl', $uid);
+$clRules = $mihomo['rules'];
+check('MRS DIRECT wins over plain PAC without apps, after explicit exits',
+    array_slice($clRules, -3) === ['RULE-SET, New name, DIRECT', 'RULE-SET, pac, PROXY', 'MATCH, DIRECT']
+    && in_array('RULE-SET, server-direct, PROXY', array_slice($clRules, 0, -3), true));
+$route = $b->profile('si', $uid)['route'];
+check('old profiles cannot downgrade rule URLs to HTTP after certificate removal',
+    str_starts_with($mihomo['rule-providers']['pac']['url'], 'https://')
+    && !str_contains(json_encode([$route['rule_set'], $mihomo['rule-providers']], JSON_UNESCAPED_SLASHES), 'http://'));
+check('legacy proxy SRS follows the renamed main outbound',
+    in_array($oldSrs, array_column($route['rule_set'], 'tag'), true)
+    && count(array_filter($route['rules'], fn($r) => ($r['outbound'] ?? '') === 'MyProxy'
+        && in_array($oldSrs, $r['rule_set'] ?? [], true))) === 1);
+$b->setPacConf($saved);
 $b->tap('open');
 $b->tap('step', 'exit');
 $b->tap('choose', 'block');

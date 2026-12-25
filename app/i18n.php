@@ -743,6 +743,11 @@ DNS-over-HTTPS с IP:
         'en' => 'Ruleset',
         'ru' => 'наборы правил',
     ],
+    'subscription certificate required' => [
+        'en' => 'To enable subscriptions and QR codes, configure a domain and SSL certificate in Settings.',
+        'ru' => 'Чтобы получить подписки и QR-код, настройте домен и SSL-сертификат в настройках.',
+    ],
+    'new vless link' => ['en' => 'new VLESS link', 'ru' => 'новая ссылка VLESS'],
     'qr singbox'  => [
         'en' => 'qr singbox',
         'ru' => 'QR sing-box',
