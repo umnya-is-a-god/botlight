@@ -80,6 +80,13 @@ function checkProcessRoute(array $profile, string $alias): bool
 $menu = fn() => $bot->menu(return: true)[0];
 $first = $menu();
 expectStatus(str_contains($first, '🟡 Vless') && str_contains($first, '🟡 OpenConnect'), 'fresh installation waits for setup');
+$adUsers = array_column($bot->getAdguard()['users'], 'password', 'name');
+expectStatus($bot->secret('adpswd') !== '' && $bot->secret('adguard_proxy') !== ''
+    && password_verify($bot->secret('adpswd'), $adUsers['admin'] ?? '')
+    && password_verify($bot->secret('adguard_proxy'), $adUsers['bot'] ?? ''),
+    'AdGuard replaces the locked template account with per-installation credentials');
+$bot->adguardSync();
+expectStatus($adUsers === array_column($bot->getAdguard()['users'], 'password', 'name'), 'AdGuard keeps existing hashes on sync');
 $empty = $bot->getXray();
 $active = $empty;
 $active['inbounds'][0]['settings']['clients'][] = ['email' => 'fixture', 'id' => $bot->uuid()];

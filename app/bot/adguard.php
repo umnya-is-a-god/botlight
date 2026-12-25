@@ -362,7 +362,7 @@ trait BotAdguard
      */
     public function startAd()
     {
-        $out = $this->ssh('/opt/adguardhome/AdGuardHome --no-check-update --pidfile /opt/adguardhome/pid -c /config/AdGuardHome.yaml -h 0.0.0.0 -w /opt/adguardhome/work', 'ad', false);
+        $out = $this->ssh('/opt/adguardhome/AdGuardHome --no-check-update --pidfile /opt/adguardhome/pid -c /config/AdGuardHome.yaml -w /opt/adguardhome/work', 'ad', false);
         if ($this->adguardChanged) {
             $this->adguardChanged = false;
             // a slow start (first start, a small server) is not a failure
@@ -380,7 +380,7 @@ trait BotAdguard
                 && $this->sshRun('p=$(cat /opt/adguardhome/pid 2>/dev/null); [ -n "$p" ] && kill -0 "$p" 2>/dev/null', 'ad')['rc'] === 1;
             if ($gone && $this->rollbackConfig($this->adguard)) {
                 $this->stopAd();
-                $this->ssh('/opt/adguardhome/AdGuardHome --no-check-update --pidfile /opt/adguardhome/pid -c /config/AdGuardHome.yaml -h 0.0.0.0 -w /opt/adguardhome/work', 'ad', false);
+                $this->ssh('/opt/adguardhome/AdGuardHome --no-check-update --pidfile /opt/adguardhome/pid -c /config/AdGuardHome.yaml -w /opt/adguardhome/work', 'ad', false);
                 $this->configRejected('AdGuardHome.yaml', 'AdGuard did not start with the new config, the previous one is back');
             }
         }

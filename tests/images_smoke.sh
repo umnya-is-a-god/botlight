@@ -71,7 +71,14 @@ case "$kind" in
         check 'sing-box, dnslookup, certbot, logrotate' 'sing-box version && dnslookup --version && certbot --version && logrotate --version'
         ;;
     ad)
-        check 'AdGuard Home accepts the template' 'mkdir -p /tmp/w && cp /c/AdGuardHome.yaml /tmp/w/agh.yaml && /opt/adguardhome/AdGuardHome --check-config --no-permcheck --no-check-update -c /tmp/w/agh.yaml -w /tmp/w -l /tmp/w/agh.log || { cat /tmp/w/agh.log; exit 1; }'
+        check 'AdGuard Home accepts the template' '
+            set -e
+            mkdir -p /tmp/w
+            cp /c/AdGuardHome.yaml /tmp/w/agh.yaml
+            /opt/adguardhome/AdGuardHome --check-config --no-permcheck --no-check-update -c /tmp/w/agh.yaml -w /tmp/w -l /tmp/w/agh.log || {
+                if test -f /tmp/w/agh.log; then cat /tmp/w/agh.log; fi
+                exit 1
+            }'
         ;;
     xr)
         docker run --rm --network none --entrypoint /bin/sh \
