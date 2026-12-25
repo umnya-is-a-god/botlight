@@ -98,20 +98,36 @@ trait BotExits
         return $host && $this->validHost($host) ? $host : '';
     }
 
+    // Xray 26.12.22 removed vnext. Older bot versions stored exactly
+    // one server with one user. Never silently discard extra peers.
+    private function normalizeExitNode(array $node): array
+    {
+        if ($node['protocol'] !== 'vless' || !isset($node['settings']['vnext'])) {
+            return $node;
+        }
+        $servers = $node['settings']['vnext'];
+        $users = $servers[0]['users'] ?? [];
+        if (!is_array($servers) || count($servers) !== 1 || !is_array($users)
+            || count($users) !== 1 || !is_array($users[0] ?? null)) {
+            throw new InvalidArgumentException('Unsupported VLESS node layout');
+        }
+        unset($node['settings']['vnext'], $servers[0]['users']);
+        $node['settings'] += $servers[0] + $users[0];
+        return $node;
+    }
+
     // Xray uses the first match. Never omit an assigned route or point it
     // at freedom when its profile is absent (e.g. after a remote restore).
     private function serverRouting(array $xr, array $pac, array $private): array
     {
         $xr = $this->migrateExitRules($xr, $pac);
-        $nodes = $this->exitNodes($xr);
+        $nodes = array_map([$this, 'normalizeExitNode'], $this->exitNodes($xr));
         $default = $xr['exitDefault'];
         $target = static fn($tag) => isset($nodes[$tag]) || in_array($tag, ['direct', 'warp'], true) ? $tag : 'block';
         $xr['outbounds'] = [
             ['protocol' => 'freedom', 'tag' => 'direct'],
             ['protocol' => 'blackhole', 'tag' => 'block'],
-            ['protocol' => 'socks', 'tag' => 'warp', 'settings' => [
-                'servers' => [['address' => '10.10.0.13', 'port' => 1080]],
-            ]],
+            ['protocol' => 'socks', 'tag' => 'warp', 'settings' => ['address' => '10.10.0.13', 'port' => 1080]],
             ...array_values($nodes),
         ];
         $rules = [

@@ -134,6 +134,27 @@ check('reject invalid destinations', $b->exitDestination('192.0.2.1/38') === '' 
 $xr['inbounds'][0]['settings']['clients'] = [['id' => $uid, 'email' => 'alpha'], ['id' => $b->uuid(), 'email' => 'beta']];
 $xr['outbounds'] = [$a, $w];
 $b->xr = $b->xrayNormalize($xr);
+check('Xray flat SOCKS and VLESS settings',
+    $b->xr['outbounds'][2]['settings'] === ['address' => '10.10.0.13', 'port' => 1080]
+    && $a['settings'] === ['address' => 'edge.example.org', 'port' => 443, 'id' => $remote,
+        'encryption' => 'none', 'flow' => 'xtls-rprx-vision']);
+$legacyNodes = $xr;
+$legacyNodes['outbounds'][0]['settings'] = ['vnext' => [[
+    'address' => 'edge.example.org', 'port' => 443,
+    'users' => [['id' => $remote, 'encryption' => 'none', 'flow' => 'xtls-rprx-vision']],
+]]];
+$legacyNodes['outbounds'][] = ['tag' => 'warp', 'protocol' => 'socks',
+    'settings' => ['servers' => [['address' => '10.10.0.13', 'port' => 1080]]]];
+$migrated = $b->xrayNormalize($legacyNodes);
+check('legacy nodes migrate once without changing credentials, stream or WG',
+    $migrated == $b->xr && $b->xrayNormalize($migrated) == $migrated);
+$legacyNodes['outbounds'][0]['settings']['vnext'][0]['users'][] = ['id' => $b->uuid()];
+try {
+    $b->xrayNormalize($legacyNodes);
+    check('ambiguous legacy VLESS node rejected', false);
+} catch (InvalidArgumentException $e) {
+    check('ambiguous legacy VLESS node rejected', true);
+}
 $b->input = ['from' => 1, 'chat' => 1, 'message_id' => 3, 'callback_id' => 4, 'message' => ''];
 $click = function ($value) use ($b) {
     $b->input['callback'] = $value;

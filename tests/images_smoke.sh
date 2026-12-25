@@ -85,6 +85,13 @@ case "$kind" in
             -v "$PWD/config:/c:ro" -v "$PWD/scripts:/scripts:ro" \
             -v "$PWD/tests/torrent_smoke.sh:/torrent_smoke.sh:ro" "$image" /torrent_smoke.sh || failed=$((failed + 1))
         check 'Xray accepts the template' 'xray version | head -n 1 && xray run -test -config /c/xray.json'
+        if php tests/xray_profile.php > "$certs/generated.json"; then
+            check 'generated WARP and VLESS exits' \
+                'xray run -test -config /certs/generated.json && xray-bt run -test -config /certs/generated.json'
+        else
+            echo 'FAIL xr: could not generate a test profile'
+            failed=$((failed + 1))
+        fi
         check 'Xray readiness, crash recovery and firewall guard' '
             set -e
             mkdir -p /xray /logs

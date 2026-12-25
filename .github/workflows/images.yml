@@ -18,6 +18,7 @@ on:
       - scripts/image_version.sh
       - scripts/image_inputs.sh
       - tests/images_smoke.sh
+      - tests/xray_profile.php
       - tests/torrent_smoke.sh
       - .github/workflows/images.yml
   schedule:

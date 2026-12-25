@@ -76,10 +76,10 @@ trait BotExitImport
         }
         return [
             'protocol' => 'vless',
-            'settings' => ['vnext' => [[
-                'address' => $host, 'port' => $port,
-                'users' => [['id' => $id, 'encryption' => 'none', 'flow' => $flow]],
-            ]]],
+            'settings' => [
+                'address' => $host, 'port' => $port, 'id' => $id,
+                'encryption' => 'none', 'flow' => $flow,
+            ],
             'streamSettings' => $stream,
         ];
     }
