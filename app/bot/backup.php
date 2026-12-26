@@ -67,17 +67,30 @@ trait BotBackup
         }
         // the last scheduled time; one backup per period, also after a pause
         $due  = $start + intdiv($now - $start, $period) * $period;
-        $done = false;
-        $this->updateState(function ($st) use ($c, $due, $now, &$done) {
-            // earlier versions kept the time in the settings
-            if (($st['last_backup_time'] ?? $c['last_backup_time'] ?? 0) < $due) {
-                $st['last_backup_time'] = $now;
-                $done = true;
+        // A missing password needs one reminder per period.
+        $canSend = fn($st) => ($st['last_backup_time'] ?? $c['last_backup_time'] ?? 0) < $due
+            && (($st['backup_due'] ?? null) !== $due || (($st['backup_retry'] ?? 0) <= $now && $this->backupKey()));
+        if (!$canSend($this->getState())) {
+            return;
+        }
+        // Recheck under the state lock. Reserve an attempt, not a whole period.
+        $claimed = false;
+        $this->updateState(function ($st) use ($canSend, $due, $now, &$claimed) {
+            if ($canSend($st)) {
+                $st['backup_due'] = $due;
+                $st['backup_retry'] = $now + 900;
+                $claimed = true;
             }
             return $st;
         });
-        if ($done) {
-            $this->sendBackup();
+        if ($claimed && $this->sendBackup()) {
+            $this->updateState(function ($st) use ($due, $now) {
+                if (($st['backup_due'] ?? null) === $due) {
+                    $st['last_backup_time'] = $now;
+                    unset($st['backup_due'], $st['backup_retry']);
+                }
+                return $st;
+            });
         }
     }
 
@@ -572,7 +585,6 @@ trait BotBackup
             // Xray was restarted by this import: what the old process
             // counted ("session") belongs to the totals now
             $st = $this->sessionToGlobal((array) $json['xraystats']);
-            unset($st['xray_uptime']);
             $this->setXrayStats($st);
         }
         // ocserv

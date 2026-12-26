@@ -264,7 +264,11 @@ trait BotSubscription
             // the template was deleted meanwhile
             return $this->templateUser($type, $i);
         }
-        $this->saveXray($c);
+        // A JSON round trip through arrays loses empty objects such as stats.
+        // Use the normal validation and atomic publish path without disconnecting clients.
+        if (!$this->restartXray($c, true)) {
+            return;
+        }
         $this->userXr($i);
     }
 

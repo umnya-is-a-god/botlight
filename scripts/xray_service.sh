@@ -15,6 +15,19 @@ running() {
 }
 
 case "$1" in
+    stats)
+        # A PID can be reused after a container restart. Reject a snapshot
+        # spanning two processes, even if the new counters are already higher.
+        epoch() {
+            pid=$(cat /run/xray.pid) && start=$(awk '{print $22}' "/proc/$pid/stat") &&
+                [ -n "$start" ] && boot=$(cat /proc/sys/kernel/random/boot_id) &&
+                printf '%s-%s-%s' "$boot" "$pid" "$start"
+        }
+        before=$(epoch) || exit 1
+        printf '%s\n' "$before"
+        timeout 5 xray api statsquery --server=127.0.0.1:8080 -pattern "" || exit 1
+        after=$(epoch) && [ "$after" = "$before" ]
+        ;;
     validate)
         engine "$2" && "$exe" run -test -config "$2"
         ;;

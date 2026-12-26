@@ -77,7 +77,8 @@ $i = [
     'exit user' => ['en' => 'Server exit', 'ru' => 'Выход с сервера'],
     'exit default' => ['en' => 'Default', 'ru' => 'Общий'],
     'exit direct' => ['en' => 'direct', 'ru' => 'напрямую'],
-    'reset failed' => ['en' => 'Xray reset not confirmed. Saved totals kept.', 'ru' => 'Xray не подтвердил сброс. Сохранённые итоги оставлены.'],
+    'oc reset failed' => ['en' => 'OpenConnect counters unavailable. Counters were not reset.', 'ru' => 'Нет свежих данных OpenConnect. Сброс не выполнен.'],
+    'reset failed' => ['en' => 'Xray counters unavailable. Counters were not reset.', 'ru' => 'Нет свежих данных Xray. Сброс не выполнен.'],
     'cdn'                  => [
         'en' => 'CDN',
         'ru' => 'CDN',

@@ -137,8 +137,8 @@ $b->tap('save');
 check('second link preserves first', $list()[$id]['links']['srs'] === $s && $list()[$id]['links']['mrs'] === $m);
 check('unchanged matches need no restart', $b->calls === 2 && $b->starts === 1);
 $rules = $b->xr['routing']['rules'];
-check('explicit > card > user > default', array_column(array_slice($rules, -5), 'outboundTag') === [
-    'direct', 'node-DE', 'node-DE', 'warp', 'node-DE',
+check('explicit > card > user > default > DNS failure', array_column(array_slice($rules, -6), 'outboundTag') === [
+    'direct', 'node-DE', 'node-DE', 'warp', 'node-DE', 'block',
 ] && $rules[3]['domain'][2] === 'regexp:^video[0-9]+\.example$' && $rules[4]['ip'] === ['2001:db8:1::/48']);
 foreach (['si', 'cl'] as $type) {
     $profile = $b->profile($type, $uid);

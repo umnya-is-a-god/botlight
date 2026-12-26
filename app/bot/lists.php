@@ -80,11 +80,12 @@ trait BotLists
         $domains = explode(',', $domains);
         $domains = array_filter($domains, fn($x) => !empty(trim($x)));
         if (!empty($domains)) {
-            $conf  = $this->getPacConf();
+            $addresses = in_array($type, ['white', 'deny'], true);
+            $conf = $addresses ? [] : $this->getPacConf();
             $wrong = [];
             foreach ($domains as $k => $v) {
                 $v = trim($v);
-                if (in_array($type, ['white', 'deny'])) {
+                if ($addresses) {
                     if (!$this->validIpOrCidr($v)) {
                         $wrong[] = $v;
                         continue;
@@ -112,7 +113,7 @@ trait BotLists
             if ($type !== 'rulessetlist') {
                 ksort($conf[$type]);
             }
-            $this->saveMenuList($type, $conf);
+            $this->saveMenuList($type, $conf, $addresses);
         }
         $this->backXtlsList($type, focus: $last);
     }
@@ -120,14 +121,19 @@ trait BotLists
     // Xray reads the block list from PAC during normalization. Use the same
     // lock order as the bridge settings, and undo a rejected change before
     // rendering the list. A stale button or failed import needs no restart.
-    private function saveMenuList(string $type, array $settings): void
+    private function saveMenuList(string $type, array $settings, bool $append = false): void
     {
         if ($type === 'rulessetlist') {
             $this->saveRules($this->getPacConf()[$type] ?? [], $settings[$type] ?? []);
             return;
         }
         if ($type !== 'blocklist') {
-            $this->setPacConf($settings);
+            bot_lock($this->pac, function () use ($type, $settings, $append) {
+                // A background ban may have arrived while parsing the message.
+                $pac = $this->getPacConf();
+                $pac[$type] = $append ? array_merge($pac[$type] ?? [], $settings[$type]) : ($settings[$type] ?? []);
+                $this->setPacConf($pac);
+            });
             return;
         }
         $this->withXrayLock(fn() => bot_lock($this->pac, function () use ($settings) {

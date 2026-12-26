@@ -80,9 +80,8 @@ trait BotXray
         $json = json_encode($this->runtimeXray($c), JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
         if (empty($norestart)) {
             // Xray's counters start from zero after the restart. In one locked
-            // step (the cron loop updates the same stats): latest counters
-            // under the running config's names, into the totals, the renamed
-            // user's record to the new name, new config, restart.
+            // step, sample the running config's users, restart and commit
+            // their totals under the new names. Cron takes the same lock.
             $ok = true;
             $this->updateXrayStats(function ($p) use ($c, $rename, $json, &$ok) {
                 $previous = $this->getXray();
@@ -101,19 +100,11 @@ trait BotXray
                     $p = $this->foldIfXrayRestarted($p, $cnt);
                     $p = $this->applyCounters($p, $cnt, $running);
                 }
-                $p = $this->sessionToGlobal($p);
-                unset($p['xray_uptime']);
-                if ($rename && isset($p['users'][$rename[0]])) {
-                    $p['users'][$rename[1]] = $p['users'][$rename[0]];
-                    unset($p['users'][$rename[0]]);
-                }
-                // users no longer in the config (deleted) leave the stats
-                $emails     = array_map(fn($e) => (string) ($e['email'] ?? ''), $c['inbounds'][0]['settings']['clients'] ?? []);
-                $p['users'] = array_intersect_key($p['users'] ?? [], array_flip($emails));
                 $this->startXray();
                 if ($this->restoring && !in_array($this->xrayState, ['running', 'idle'], true)) {
                     throw new RuntimeException('Xray startup unconfirmed');
                 }
+                $emails = array_map(fn($e) => (string) ($e['email'] ?? ''), $c['inbounds'][0]['settings']['clients'] ?? []);
                 $expectedState = $emails ? 'running' : 'idle';
                 if ($this->xrayState === 'failed' || (($filterChange || $credentialsChanged) && $this->xrayState !== $expectedState)) {
                     // accepted by the test, but Xray does not run with it:
@@ -126,7 +117,19 @@ trait BotXray
                         $this->configRejected('xray.json', 'Xray failed to start, check the local log');
                     }
                     $ok = false;
+                    return $p;
                 }
+                // A missing restart reply can mean the old process is still
+                // counting. Its next snapshot will tell us if the epoch changed.
+                if (!isset($p['epoch']) || in_array($this->xrayState, ['running', 'idle'], true)) {
+                    $p = $this->sessionToGlobal($p);
+                }
+                if ($rename && isset($p['users'][$rename[0]])) {
+                    $p['users'][$rename[1]] = $p['users'][$rename[0]];
+                    unset($p['users'][$rename[0]]);
+                }
+                // users no longer in the config (deleted) leave the stats
+                $p['users'] = array_intersect_key($p['users'] ?? [], array_flip($emails));
                 return $p;
             });
             return $ok;
@@ -220,6 +223,7 @@ trait BotXray
                     'upload'   => ($u['global']['upload'] ?? 0) + ($u['session']['upload'] ?? 0),
                 ];
                 $u['session'] = ['download' => 0, 'upload' => 0];
+                unset($u['base']);
                 $p['users'][$rename[1]] = $u;
                 $gone[] = $rename[0];
             }
@@ -296,7 +300,7 @@ trait BotXray
      */
     public function xrayStatsUser($force = false)
     {
-        if (!$force && !empty($this->time_xray_stats) && time() - $this->time_xray_stats <= 60) {
+        if (!$force && !empty($this->time_xray_stats) && time() - $this->time_xray_stats < 10) {
             return;
         }
         $this->time_xray_stats = time();
@@ -315,34 +319,28 @@ trait BotXray
         }
     }
 
-    /*
-     * Xray restarted outside the bot (restart or rebuild button, make r,
-     * reboot, update, crash): its counters began again from zero, so what it
-     * had counted before moves into the totals first. Told by its uptime or
-     * any of its counters going down (not by the clock, which may jump): a
-     * running Xray only counts up. Called before the stats take Xray's
-     * current counters.
-     */
+    private ?string $statsEpoch = null;
+
+    // A single user can be reset independently. Only a new process or a
+    // decrease of the inbound counter can retire ALL the sessions at once.
     public function foldIfXrayRestarted(array $p, array $cnt): array
     {
-        $uptime    = $this->xrayUptime();
-        $restarted = $uptime !== null && isset($p['xray_uptime']) && $uptime < (int) $p['xray_uptime'];
-        $was       = ['' => $p['session'] ?? []];
-        foreach ($p['users'] ?? [] as $e => $v) {
-            $was[(string) $e] = $v['session'] ?? [];
-        }
-        foreach ($was as $e => $session) {
-            foreach (['download' => 'downlink', 'upload' => 'uplink'] as $k => $dir) {
-                $name = $e === '' ? "inbound>>>vless_tls>>>traffic>>>$dir" : "user>>>$e>>>traffic>>>$dir";
-                if (($cnt[$name] ?? 0) < (int) ($session[$k] ?? 0)) {
-                    $restarted = true;
-                }
+        $uptime = $this->statsEpoch === null || isset($p['xray_uptime']) ? $this->xrayUptime() : null;
+        $restarted = ($this->statsEpoch !== null && isset($p['epoch']) && $p['epoch'] !== $this->statsEpoch)
+            || ($uptime !== null && isset($p['xray_uptime']) && $uptime < (int) $p['xray_uptime']);
+        foreach (['download' => 'downlink', 'upload' => 'uplink'] as $k => $dir) {
+            $name = "inbound>>>vless_tls>>>traffic>>>$dir";
+            if (isset($cnt[$name]) && $cnt[$name] < ($p['session'][$k] ?? 0) + ($p['base'][$k] ?? 0)) {
+                $restarted = true;
             }
         }
         if ($restarted) {
             $p = $this->sessionToGlobal($p);
         }
-        if ($uptime !== null) {
+        if ($this->statsEpoch !== null) {
+            $p['epoch'] = $this->statsEpoch;
+            unset($p['xray_uptime']);
+        } elseif ($uptime !== null) {
             $p['xray_uptime'] = $uptime;
         }
         return $p;
@@ -358,48 +356,77 @@ trait BotXray
     // all counters of the running Xray by name, null when it does not answer
     public function xrayCounters(): ?array
     {
-        $out = json_decode($this->ssh('xray api statsquery --server=127.0.0.1:8080 -pattern "" 2>/dev/null', 'xr'), true);
-        if (!is_array($out)) {
+        $this->statsEpoch = null;
+        $reply = $this->sshRun('sh /scripts/xray_service.sh stats', 'xr');
+        if ($reply['rc'] !== 0) {
+            return null;
+        }
+        [$epoch, $json] = array_pad(explode("\n", $reply['out'], 2), 2, '');
+        $out = json_decode($json, true);
+        if ($epoch === '' || !is_array($out['stat'] ?? null) || !array_is_list($out['stat'])) {
             return null;
         }
         $cnt = [];
-        foreach ($out['stat'] ?? [] as $v) {
+        foreach ($out['stat'] as $v) {
             // a counter with value 0 comes without "value"
             $name = $v['name'] ?? '';
+            $value = $v['value'] ?? 0;
+            if (!is_string($name) || $name === '' || (!is_int($value) && !is_string($value))
+                || !ctype_digit((string) $value)) {
+                return null;
+            }
             if (preg_match('/^user>>>(app:[^>]+)>>>traffic>>>(up|down)link$/D', $name, $match)) {
                 $name = 'user>>>' . $this->appOwner($match[1]) . '>>>traffic>>>' . $match[2] . 'link';
             }
-            $cnt[$name] = ($cnt[$name] ?? 0) + (int) ($v['value'] ?? 0);
+            $cnt[$name] = ($cnt[$name] ?? 0) + (int) $value;
         }
+        if (!isset($cnt['inbound>>>vless_tls>>>traffic>>>uplink'], $cnt['inbound>>>vless_tls>>>traffic>>>downlink'])) {
+            return null;
+        }
+        $this->statsEpoch = $epoch;
         return $cnt;
     }
 
-    // counters into the stats record: session = what Xray counted since start
+    // Counters in the same process since the last confirmed reset.
     public function applyCounters(array $p, array $cnt, array $emails): array
     {
-        $p['session'] = [
-            'download' => $cnt['inbound>>>vless_tls>>>traffic>>>downlink'] ?? 0,
-            'upload'   => $cnt['inbound>>>vless_tls>>>traffic>>>uplink'] ?? 0,
-        ];
+        $p['session'] = $this->relativeCounters($p, $cnt, 'inbound>>>vless_tls');
         foreach ($emails as $e) {
-            $p['users'][$e]['session'] = [
-                'download' => $cnt["user>>>$e>>>traffic>>>downlink"] ?? 0,
-                'upload'   => $cnt["user>>>$e>>>traffic>>>uplink"] ?? 0,
-            ];
+            $p['users'][$e] ??= [];
+            $p['users'][$e]['session'] = $this->relativeCounters($p['users'][$e], $cnt, "user>>>$e");
             $p['users'][$e]['global'] ??= ['download' => 0, 'upload' => 0];
         }
         return $p;
     }
 
+    private function relativeCounters(array &$record, array $cnt, string $prefix): array
+    {
+        $result = [];
+        foreach (['download' => 'downlink', 'upload' => 'uplink'] as $key => $direction) {
+            $value = $cnt["$prefix>>>traffic>>>$direction"] ?? 0;
+            $base = $record['base'][$key] ?? 0;
+            // Another tool may have cleared a single API counter.
+            if ($value < $base + ($record['session'][$key] ?? 0)) {
+                $record['global'][$key] = ($record['global'][$key] ?? 0) + ($record['session'][$key] ?? 0);
+                unset($record['base'][$key]);
+                $base = 0;
+            }
+            $result[$key] = $value - $base;
+        }
+        return $result;
+    }
+
     // session into global for everyone (right before Xray restarts)
     public function sessionToGlobal(array $p): array
     {
+        unset($p['base'], $p['epoch'], $p['xray_uptime']);
         $p['global'] = [
             'download' => ($p['global']['download'] ?? 0) + ($p['session']['download'] ?? 0),
             'upload'   => ($p['global']['upload'] ?? 0) + ($p['session']['upload'] ?? 0),
         ];
         $p['session'] = ['download' => 0, 'upload' => 0];
         foreach ($p['users'] ?? [] as $k => $v) {
+            unset($p['users'][$k]['base']);
             $p['users'][$k]['global']['download'] = ($v['global']['download'] ?? 0) + ($v['session']['download'] ?? 0);
             $p['users'][$k]['global']['upload']   = ($v['global']['upload'] ?? 0) + ($v['session']['upload'] ?? 0);
             $p['users'][$k]['session']            = ['download' => 0, 'upload' => 0];
@@ -441,26 +468,42 @@ trait BotXray
         }
         $month = date('Y-m');
         $st = $this->getState();
-        $last = $st['last_reset_month'] ?? (!empty($pac['last_reset_xray_time']) ? date('Y-m', $pac['last_reset_xray_time']) : $month);
-        if ($last === $month && isset($st['last_reset_month'])) {
-            return;
-        }
-        if ($last !== $month) {
-            if (!$this->resetXrStats(true)) {
-                if (($st['reset_failed'] ?? '') !== $month) {
-                    $this->updateState(fn($s) => array_replace($s, ['reset_failed' => $month]));
-                    foreach ($this->config()['admin'] ?? [] as $admin) {
-                        $this->send($admin, $this->i18n('reset failed'));
-                    }
-                }
-                return;
+        $legacy = $st['last_reset_month'] ?? (!empty($pac['last_reset_xray_time']) ? date('Y-m', $pac['last_reset_xray_time']) : $month);
+        $done = [];
+        $failures = [];
+        foreach (['last_reset_oc_month' => 'openconnect', 'last_reset_month' => 'vless'] as $key => $service) {
+            if (($st[$key] ?? null) === $month) {
+                continue;
             }
-            $this->resetOcStats(null, true);
+            $due = ($st[$key] ?? $legacy) !== $month;
+            $ok = !$due;
+            if ($due) {
+                try {
+                    $ok = $service === 'vless' ? $this->resetXrStats(true) : $this->resetOcStats(null, true);
+                } catch (Throwable $e) {
+                    error_log("Monthly reset failed: $service");
+                }
+            }
+            $errorKey = $key . '_failed';
+            if ($ok) {
+                $this->updateState(function ($s) use ($key, $month, $errorKey) {
+                    $s[$key] = $month;
+                    unset($s[$errorKey]);
+                    return $s;
+                });
+                if ($due) {
+                    $done[] = $service;
+                }
+            } elseif (($st[$errorKey] ?? null) !== $month) {
+                // Keep the old month even if the other service succeeds first.
+                $this->updateState(fn($s) => array_replace($s, [$key => $st[$key] ?? $legacy, $errorKey => $month]));
+                $failures[] = $this->i18n($service === 'vless' ? 'reset failed' : 'oc reset failed');
+            }
         }
-        $this->updateState(fn($s) => array_replace($s, ['last_reset_month' => $month]));
-        if ($last !== $month) {
+        if ($done || $failures) {
+            $lines = $done ? [implode(', ', $done) . ': reset stats'] : [];
             foreach ($this->config()['admin'] ?? [] as $admin) {
-                $this->send($admin, "vless, openconnect: reset stats");
+                $this->send($admin, implode("\n", array_merge($lines, $failures)));
             }
         }
     }
@@ -528,7 +571,8 @@ trait BotXray
         if ($c['reset_monthly']) {
             // counted from this month: the first reset at the start of the next
             $this->updateState(function ($st) {
-                $st['last_reset_month'] = date('Y-m');
+                $st['last_reset_month'] = $st['last_reset_oc_month'] = date('Y-m');
+                unset($st['last_reset_month_failed'], $st['last_reset_oc_month_failed']);
                 return $st;
             });
         }
@@ -817,53 +861,38 @@ trait BotXray
         bot_write_json(BOT_DATA . '/xray.stats', (array) $x, 0640, BOT_GID_WEB, 0);
     }
 
-    // statsquery returns the pre-reset counters. Empty {} is valid for an idle user.
-    // Read back under the same lock as cron, without restarting active sessions.
+    // One read-only snapshot for every identity of a user. A lost reply
+    // cannot leave half the accounts reset in Xray and half in the file.
     public function resetCounters(?string $user): bool
     {
-        $pattern = $user === null ? '' : "user>>>$user>>>";
-        $prefix = $user === null ? 'inbound>>>vless_tls>>>' : $pattern;
         $ok = false;
-        $this->updateXrayStats(function ($p) use ($pattern, $prefix, $user, &$ok) {
-            $patterns = [$pattern];
-            if ($user !== null) {
-                foreach ($this->appCredentials($this->getXray())[$user] ?? [] as $tag => $id) {
-                    $patterns[] = 'user>>>' . $this->appEmail($tag, $user) . '>>>';
-                }
+        $this->updateXrayStats(function ($p) use ($user, &$ok) {
+            $emails = array_map('strval', array_column($this->getXray()['inbounds'][0]['settings']['clients'], 'email'));
+            if (!$emails && $user === null) {
+                $ok = true; // supervisor intentionally idle, no API
+                return [];
             }
-            $before = [];
-            foreach ($patterns as $key) {
-                $r = $this->sshRun('xray api statsquery --server=127.0.0.1:8080 -pattern ' . escapeshellarg($key) . ' -reset', 'xr');
-                $json = json_decode($r['out']);
-                if ($r['rc'] !== 0 || !is_object($json) || (!is_array($json->stat ?? null) && (array) $json !== [])) {
-                    return $p;
-                }
-                foreach ($json->stat ?? [] as $v) {
-                    if (!isset($v->name)) {
-                        return $p;
-                    }
-                    $name = $key === $pattern ? $v->name : str_replace($key, $pattern, $v->name);
-                    $before[$name] = ($before[$name] ?? 0) + (int) ($v->value ?? 0);
-                }
-            }
-            $after = $this->xrayCounters();
-            if ($after === null || !isset($after['inbound>>>vless_tls>>>traffic>>>uplink'], $after['inbound>>>vless_tls>>>traffic>>>downlink'])) {
+            if ($user !== null && !in_array($user, $emails, true)) {
                 return $p;
             }
-            foreach (['downlink', 'uplink'] as $dir) {
-                $key = $prefix . 'traffic>>>' . $dir;
-                $old = $before[$key] ?? 0;
-                if (($user === null && !isset($before[$key])) || ($old > 0 && ($after[$key] ?? 0) >= $old)) {
-                    return $p;
-                }
+            $cnt = $this->xrayCounters();
+            if (!isset($cnt['inbound>>>vless_tls>>>traffic>>>uplink'], $cnt['inbound>>>vless_tls>>>traffic>>>downlink'])) {
+                return $p;
+            }
+            $p = $this->applyCounters($this->foldIfXrayRestarted($p, $cnt), $cnt, $emails);
+            $base = static fn(string $prefix) => [
+                'download' => $cnt["$prefix>>>traffic>>>downlink"] ?? 0,
+                'upload' => $cnt["$prefix>>>traffic>>>uplink"] ?? 0,
+            ];
+            if ($user === null) {
+                unset($p['session'], $p['global'], $p['users']);
+                $p['base'] = $base('inbound>>>vless_tls');
+            }
+            foreach ($user === null ? $emails : [$user] as $name) {
+                $p['users'][$name] = ['base' => $base("user>>>$name")];
             }
             $ok = true;
-            if ($user !== null) {
-                unset($p['users'][$user]);
-                return $p;
-            }
-            $uptime = $this->xrayUptime();
-            return $uptime === null ? [] : ['xray_uptime' => $uptime];
+            return $p;
         });
         return $ok;
     }

@@ -14,6 +14,7 @@ if (bot_config()['key'] !== '12345:test' || is_file('/certs/cert_public')) {
 ob_start();
 $bot = new class('12345:test', $i) extends Bot {
     public function request($method, $data, $json_header = 0) { return ['ok' => true]; }
+    public function userXr($i) {}
     public function testRules(array $list): void
     {
         $this->commitRuleList($this->getPacConf()['rulessetlist'] ?? [], $list);
@@ -91,6 +92,19 @@ $empty = $bot->getXray();
 $active = $empty;
 $active['inbounds'][0]['settings']['clients'][] = ['email' => 'fixture', 'id' => $bot->uuid()];
 expectStatus($bot->xrayApplyUsers($active) && $bot->xrayRunning() && str_contains($menu(), '🟢 Vless'), 'first user starts Xray');
+expectStatus($bot->resetCounters('fixture') && $bot->resetCounters(null), 'read Xray counters through the container API');
+foreach (['sing', 'clash'] as $type) {
+    foreach (['o', 'd'] as $choice) {
+        $bot->choiceTemplate($type, 0, $choice);
+        $saved = json_decode(bot_read('/data/xray/xray.json'));
+        $user = $saved->inbounds[0]->settings->clients[0];
+        expectStatus(is_object($saved->stats) && is_object($saved->policy->levels)
+            && ($user->{$type . 'template'} ?? null) === ($choice === 'o' ? base64_encode('origin') : null),
+            "$type template $choice keeps the validated config");
+    }
+}
+expectStatus($bot->sshRun('sh /scripts/xray_service.sh restart', 'xr')['rc'] === 0 && $bot->xrayRunning(),
+    'standalone Xray restart after individual template changes');
 
 $bot->testRules(['rs123456789abc' => [
     'enabled' => true, 'name' => 'Test', 'target' => 'server-direct', 'seconds' => 86400,

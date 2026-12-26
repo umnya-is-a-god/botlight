@@ -69,7 +69,7 @@ foreach (['rules', 'direct', 'all'] as $mode) {
     check("default $mode", match ($mode) {
         'rules' => $rules[3]['domain'] === ['domain:example.net'],
         'all' => $rules[4]['network'] === 'tcp,udp',
-        'direct' => count($rules) === 4,
+        'direct' => $rules[4]['outboundTag'] === 'direct' && $rules[5]['ruleTag'] === 'dns-unresolved',
     });
 }
 $b->xr['inbounds'][0]['settings']['clients'][0]['email'] = 'renamed';
@@ -80,19 +80,23 @@ $b->xr = $b->xrayNormalize($b->xr);
 check('delete clears exit', !in_array('user-warp', array_column($b->xr['routing']['rules'], 'ruleTag'), true));
 
 $b->stats = $old = ['users' => ['first' => ['global' => ['upload' => 100]], 'second' => []]];
-$b->sshReply = ['rc' => 1, 'out' => '{}'];
+$b->xr['inbounds'][0]['settings']['clients'][] = ['email' => 'first'];
+$b->counters = null;
 check('API failure preserves totals', !$b->resetCounters('first') && $b->stats === $old);
 $key = 'user>>>first>>>traffic>>>uplink';
-$b->sshReply = ['rc' => 0, 'out' => json_encode(['stat' => [['name' => $key, 'value' => 80]]])];
-$inbound = ['inbound>>>vless_tls>>>traffic>>>uplink' => 0, 'inbound>>>vless_tls>>>traffic>>>downlink' => 0];
-$b->counters = [$key => 80] + $inbound;
-check('unchanged count preserves totals', !$b->resetCounters('first') && $b->stats === $old);
-$b->counters = [$key => 0] + $inbound;
-check('only selected user reset', $b->resetCounters('first') && $b->stats === ['users' => ['second' => []]]);
-$b->sshReply = ['rc' => 0, 'out' => '{}'];
-check('empty global response rejected', !$b->resetCounters(null));
-$b->sshReply = ['rc' => 0, 'out' => json_encode(['stat' => array_map(fn($name) => ['name' => $name], array_keys($inbound))])];
-check('confirmed global reset', $b->resetCounters(null) && $b->stats === ['xray_uptime' => 7]);
+$b->counters = [$key => 80];
+check('incomplete snapshot preserves totals', !$b->resetCounters('first') && $b->stats === $old);
+$b->counters += ['user>>>second>>>traffic>>>downlink' => 42,
+    'inbound>>>vless_tls>>>traffic>>>uplink' => 100, 'inbound>>>vless_tls>>>traffic>>>downlink' => 50];
+$traffic = fn($name) => $b->userTraffic($b->stats, ['email' => $name]);
+check('only selected user reset', $b->resetCounters('first') && $traffic('first') === [0, 0]
+    && $traffic('second') === [42, 0] && $b->stats['session']['upload'] === 100);
+$b->counters[$key] += 10;
+$b->xrayStatsUser(true);
+check('next poll counts only new traffic', $traffic('first') === [0, 10] && $traffic('second') === [42, 0]);
+check('confirmed global reset', $b->resetCounters(null) && $traffic('second') === [0, 0]);
+$b->xrayStatsUser(true);
+check('unchanged values stay reset', $traffic('first') === [0, 0] && array_sum($b->stats['session']) === 0);
 $b->reply = ['ok' => true, 'result' => [['update_id' => 123]]];
 check('skip last queued event', $b->cleanQueue() === 124);
 $b->reply = ['ok' => false, 'error_code' => 401];

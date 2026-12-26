@@ -555,10 +555,22 @@ $b->xrayUpdateRules();
 $active = $b->xr;
 $rules = $active['routing']['rules'];
 check('blocks, domains, subnets, personal, default', array_column($rules, 'outboundTag')
-    === ['api','block','block','warp','node-de','direct','node-de','node-nl','node-de']);
+    === ['api','block','block','warp','node-de','direct','node-de','node-nl','node-de','block']);
 check('specific first', $rules[3]['domain'] === ['domain:news.example.org'] && $rules[5]['ip'] === ['192.0.2.9']);
 check('personal by Xray user', $rules[7]['user'] === ['alpha'] && $rules[8]['network'] === 'tcp,udp');
 check('no bypass through IPIfNonMatch', $active['routing']['domainStrategy'] === 'IPOnDemand');
+check('permitted exits require an IP and missing DNS ends in a block',
+    !array_filter($rules, fn($r) => !in_array($r['outboundTag'], ['api', 'block'], true) && empty($r['ip']))
+    && end($rules)['ruleTag'] === 'dns-unresolved');
+$bulk = $active;
+for ($n = 0; $n < 6000; $n++) {
+    $bulk['exitRules']["item$n.example.org"] = $n % 2 ? 'warp' : 'node-de';
+}
+$grouped = $b->xrayNormalize($bulk)['routing']['rules'];
+check('batch equal-depth domains by exit without shadowing a parent',
+    count($grouped) === count($rules) + 1 && count($grouped[3]['domain']) === 3001
+    && count($grouped[4]['domain']) === 3000 && $grouped[5]['domain'] === ['domain:example.org']);
+unset($bulk, $grouped);
 check('used nodes protected', $b->exitInUse($active, 'node-de') && $b->exitInUse($active, 'node-nl'));
 check('rebuild is idempotent', $b->xrayNormalize($active) == $active);
 $before = $b->changes;
@@ -573,7 +585,7 @@ check('short callbacks', max(array_map(fn($row) => strlen($row[0]['callback_data
 $backup = $b->withoutExitNodes($active);
 $missing = $b->xrayNormalize($backup);
 check('missing exits block', array_column($missing['routing']['rules'], 'outboundTag')
-    === ['api','block','block','warp','block','direct','block','block','block']);
+    === ['api','block','block','warp','block','direct','block','block','block','block']);
 $backup['outbounds'] = array_values($b->exitNodes($active));
 check('same-server restore reuses local nodes', $b->xrayNormalize($backup) == $active);
 $b->xr['inbounds'][0]['settings']['clients'][0]['email'] = 'renamed';

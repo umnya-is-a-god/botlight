@@ -933,21 +933,13 @@ class Bot
 
     public function getBytes($bytes)
     {
-        $t = [
-            'B',
-            'KB',
-            'MB',
-            'GB',
-            'TB',
-        ];
-        foreach ($t as $k => $v) {
-            if ($k == 0) {
-                continue;
-            }
-            if ($bytes / (1024 ** $k) < 1) {
-                return round($bytes / (1024 ** ($k - 1)), 2) . " {$t[$k - 1]}";
-            }
+        $units = ['B', 'KB', 'MB', 'GB', 'TB', 'PB', 'EB'];
+        $i = 0;
+        while ($bytes >= 1024 && $i < count($units) - 1) {
+            $bytes /= 1024;
+            $i++;
         }
+        return round($bytes, 2) . ' ' . $units[$i];
     }
 
     /**

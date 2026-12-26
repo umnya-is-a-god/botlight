@@ -47,6 +47,7 @@ jobs:
         run: |
           sudo mkdir /data && sudo chown "$(id -u)" /data
           php tests/bot_features_test.php
+          php tests/accounting_test.php
           php tests/monitor_test.php
           php tests/mirror_test.php
           php tests/warp_status_test.php
