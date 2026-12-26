@@ -487,7 +487,7 @@ trait BotOpenconnect
             foreach ($files as $f) {
                 $id = substr(basename($f), strpos(basename($f), '-') + 1);
                 $l  = explode("\n", (string) @file_get_contents($f));
-                if (count($l) < 3 || !ctype_digit($l[1]) || !ctype_digit($l[2])) {
+                if (count($l) < 3 || !preg_match('/^[0-9]+$/D', $l[1]) || !preg_match('/^[0-9]+$/D', $l[2])) {
                     continue;
                 }
                 $processed[] = $f;

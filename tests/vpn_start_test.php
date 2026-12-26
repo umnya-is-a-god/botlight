@@ -133,6 +133,12 @@ expectStatus(str_contains($menu(), '🟡 OpenConnect') && is_file('/data/ocserv/
 $bot->installCert(bot_read('/certs/self_private'), bot_read('/certs/self_public'), 'self');
 expectStatus($bot->secret('oc_camouflage') === 'fixture-secret' && str_contains($menu(), '🟢 OpenConnect')
     && $bot->sshRun('occtl show status', 'oc')['rc'] === 0, 'certificate starts OC and refreshes the menu');
+expectStatus($bot->sshRun('ID=42 USERNAME=first STATS_BYTES_IN=30 STATS_BYTES_OUT=90 sh /scripts/oc_disconnect.sh', 'oc')['rc'] === 0,
+    'write a synthetic OpenConnect disconnect through the installed hook');
+$bot->ocTraffic();
+expectStatus($bot->ocUserTraffic('first') === [90, 30]
+    && $bot->resetOcStats($bot->shortId('first'), true) && $bot->ocUserTraffic('first') === [0, 0],
+    'read the disconnect counters and reset from a fresh occtl sample');
 
 $idle = fn() => str_contains($menu(), '🟡 OpenConnect') && str_contains($bot->ocMenu()['text'], 'Add the first user')
     && $bot->sshRun('! pgrep -x ocserv && ! occtl show status', 'oc')['rc'] === 0

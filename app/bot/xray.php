@@ -372,7 +372,7 @@ trait BotXray
             $name = $v['name'] ?? '';
             $value = $v['value'] ?? 0;
             if (!is_string($name) || $name === '' || (!is_int($value) && !is_string($value))
-                || !ctype_digit((string) $value)) {
+                || !preg_match('/^[0-9]+$/D', (string) $value)) {
                 return null;
             }
             if (preg_match('/^user>>>(app:[^>]+)>>>traffic>>>(up|down)link$/D', $name, $match)) {
