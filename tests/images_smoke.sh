@@ -71,10 +71,24 @@ case "$kind" in
         check 'sing-box, dnslookup, certbot, logrotate' 'sing-box version && dnslookup --version && certbot --version && logrotate --version'
         ;;
     ad)
-        check 'AdGuard Home accepts the template' 'mkdir -p /tmp/w && cp /c/AdGuardHome.yaml /tmp/w/agh.yaml && /opt/adguardhome/AdGuardHome --check-config --no-permcheck --no-check-update -c /tmp/w/agh.yaml -w /tmp/w -l /tmp/w/agh.log || { cat /tmp/w/agh.log; exit 1; }'
+        check 'AdGuard Home accepts the template' '
+            set -e
+            mkdir -p /tmp/w
+            cp /c/AdGuardHome.yaml /tmp/w/agh.yaml
+            /opt/adguardhome/AdGuardHome --check-config --no-permcheck --no-check-update -c /tmp/w/agh.yaml -w /tmp/w -l /tmp/w/agh.log || {
+                if test -f /tmp/w/agh.log; then cat /tmp/w/agh.log; fi
+                exit 1
+            }'
         ;;
     xr)
         check 'Xray accepts the template' 'xray version | head -n 1 && xray run -test -config /c/xray.json'
+        if php tests/xray_profile.php > "$certs/generated.json"; then
+            check 'generated WARP and VLESS exits' \
+                'xray run -test -config /certs/generated.json'
+        else
+            echo 'FAIL xr: could not generate a test profile'
+            failed=$((failed + 1))
+        fi
         check 'Xray readiness, crash recovery and firewall guard' '
             set -e
             mkdir -p /xray /logs

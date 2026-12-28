@@ -1,11 +1,13 @@
-# current AdGuard schema: without it AdGuard runs its upgrade chain from
-# schema 0, which resets the query log settings and nests bootstrap_dns
+# Start at schema 34 for compatibility with 1.0.2. Newer AdGuard versions
+# migrate it on startup. Starting at 0 would reset logging and bootstrap_dns.
 schema_version: 34
 http:
   address: 0.0.0.0:80
 users:
   - name: admin
-    password:
+    # 1.0.3 rejects an empty hash. Lock login until adguardSync installs
+    # this server's bcrypt hashes. "!" cannot match a bcrypt password.
+    password: '!'
 dns:
   bind_hosts:
     - 0.0.0.0
