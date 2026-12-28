@@ -565,18 +565,18 @@ trait BotXray
     // the monthly reset of Xray and OpenConnect traffic (Settings menu)
     public function switchMonthlyStats()
     {
-        $c = $this->getPacConf();
-        $c['reset_monthly'] = !empty($c['reset_monthly']) ? 0 : 1;
-        unset($c['last_reset_xray_time']);
-        if ($c['reset_monthly']) {
-            // counted from this month: the first reset at the start of the next
-            $this->updateState(function ($st) {
-                $st['last_reset_month'] = $st['last_reset_oc_month'] = date('Y-m');
-                unset($st['last_reset_month_failed'], $st['last_reset_oc_month_failed']);
-                return $st;
-            });
-        }
-        $this->setPacConf($c);
+        $this->patchPacConf(function ($pac) {
+            $enable = empty($pac['reset_monthly']);
+            if ($enable) {
+                // Count from this month. Publish the switch after its baseline.
+                $this->updateState(function ($st) {
+                    $st['last_reset_month'] = $st['last_reset_oc_month'] = date('Y-m');
+                    unset($st['last_reset_month_failed'], $st['last_reset_oc_month_failed']);
+                    return $st;
+                });
+            }
+            return ['reset_monthly' => (int) $enable, 'last_reset_xray_time' => null];
+        });
         $this->menu('config');
     }
 
@@ -587,24 +587,22 @@ trait BotXray
 
     public function switchIpLimit($limit)
     {
-        if (!empty($this->getPacConf()['bridge'])) {
-            return $this->xray(); // bridge mode: no IP limit
-        }
         $limit = explode(':', $limit);
-        $c = $this->getPacConf();
-        if ((int) $limit[0] <= 0) {
-            unset($c['ip_limit']);
-            unset($c['ip_count']);
-        } else {
-            $c['ip_limit'] = (int) $limit[0];
-            $c['ip_count'] = (int) ($limit[1] ?? null) ?: 1;
-        }
-        $this->setPacConf($c);
-        // the access log goes on/off with the limit
-        $this->withXrayLock(fn() => $this->restartXray($this->getXray()));
-        if (empty($c['ip_limit'])) {
-            $this->clearIpLimitLog();
-        }
+        $this->withXrayLock(function () use ($limit) {
+            $count = (int) $limit[0];
+            $pac = $this->patchPacConf(fn($pac) => !empty($pac['bridge']) ? [] : [
+                'ip_limit' => $count > 0 ? $count : null,
+                'ip_count' => $count > 0 ? ((int) ($limit[1] ?? null) ?: 1) : null,
+            ]);
+            if (!empty($pac['bridge'])) {
+                return;
+            }
+            // The access log goes on/off with the limit.
+            $this->restartXray($this->getXray());
+            if (empty($pac['ip_limit'])) {
+                $this->clearIpLimitLog();
+            }
+        });
         $this->xray();
     }
 
@@ -920,9 +918,7 @@ trait BotXray
 
     public function listXr($i)
     {
-        $c = $this->getPacConf();
-        $c['xtlslist'] = $i;
-        $this->setPacConf($c);
+        $this->patchPacConf(['xtlslist' => $i]);
         $this->xray();
     }
 
@@ -933,13 +929,7 @@ trait BotXray
 
     public function setMainOutbound($text)
     {
-        $pac = $this->getPacConf();
-        if (!empty($text)) {
-            $pac['outbound'] = $text;
-        } else {
-            unset($pac['outbound']);
-        }
-        $this->setPacConf($pac);
+        $this->patchPacConf(['outbound' => $text ?: null]);
         $this->xray();
     }
 
@@ -1441,12 +1431,12 @@ trait BotXray
             return;
         }
         $c = $this->getXray();
-        $p = $this->getPacConf();
+        $dest = $self ? "10.10.1.2:443" : "$domain:443";
         $c['inbounds'][0]['streamSettings']['realitySettings']['serverNames'][0] = $domain;
-        $c['inbounds'][0]['streamSettings']['realitySettings']['dest'] = $self ? "10.10.1.2:443" : "$domain:443";
-        $p['reality']['domain'] = $domain;
-        $p['reality']['destination'] = $self ? "10.10.1.2:443" : "$domain:443";
-        $this->setPacConf($p);
+        $c['inbounds'][0]['streamSettings']['realitySettings']['dest'] = $dest;
+        $this->patchPacConf(fn($pac) => [
+            'reality' => ['domain' => $domain, 'destination' => $dest] + ($pac['reality'] ?? []),
+        ]);
         $this->restartXray($c);
         $this->setUpstreamDomain($domain);
         $this->xray();
@@ -1565,7 +1555,7 @@ trait BotXray
             ? (($p['reality']['domain'] ?? null) ?: $x['inbounds'][0]['streamSettings']['realitySettings']['serverNames'][0])
             : 't'
         );
-        $this->setPacConf($p);
+        $this->patchPacConf(array_intersect_key($p, array_flip(['transport', 'reality', 'xray'])));
         $this->restartXray($x);
     }
 }

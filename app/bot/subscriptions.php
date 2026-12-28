@@ -137,13 +137,7 @@ trait BotSubscription
 
     public function defaultTemplate($type, $name)
     {
-        $pac = $this->getPacConf();
-        if (!empty($name)) {
-            $pac["default{$type}template"] = $name;
-        } else {
-            unset($pac["default{$type}template"]);
-        }
-        $this->setPacConf($pac);
+        $this->patchPacConf(["default{$type}template" => $name ?: null]);
         $this->templates($type);
     }
 

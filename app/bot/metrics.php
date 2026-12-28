@@ -121,8 +121,7 @@ trait BotMetrics
         }
         $conf = $this->getPacConf();
         if ($enabled !== $this->metricsEnabled($conf)) {
-            $conf['metrics_enabled'] = $enabled;
-            $this->setPacConf($conf);
+            $this->patchPacConf(['metrics_enabled' => $enabled]);
             if (!$enabled) {
                 $this->clearMetricsWidget();
             }

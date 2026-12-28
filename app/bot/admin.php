@@ -186,13 +186,9 @@ trait BotAdmin
         if (!$this->mainAdminOnly()) {
             return;
         }
-        $p = $this->getPacConf();
-        if ($this->debugOn()) {
-            unset($p['debug_until']);
-        } else {
-            $p['debug_until'] = time() + 1800;
-        }
-        $this->setPacConf($p);
+        $this->patchPacConf(fn($pac) => [
+            'debug_until' => (int) ($pac['debug_until'] ?? 0) > time() ? null : time() + 1800,
+        ]);
         $this->menu('config');
     }
 

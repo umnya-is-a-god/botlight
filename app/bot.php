@@ -81,7 +81,6 @@ class Bot
     public $i18n;
     public $language;
     public $selfupdate;
-    public $last;
     public $dontshowcron;
     public $input_raw;
     public $time;
@@ -683,8 +682,7 @@ class Bot
         // the log cleaning schedule of earlier versions: logs rotate now
         if (array_key_exists('autocleanlogs', $pac) || array_key_exists('last_clean_logs_time', $pac) || array_key_exists('adgbrowser', $pac)) {
             // also the "third party browser" switch: the cookie is always checked
-            unset($pac['autocleanlogs'], $pac['last_clean_logs_time'], $pac['adgbrowser']);
-            $this->setPacConf($pac);
+            $pac = $this->patchPacConf(['autocleanlogs' => null, 'last_clean_logs_time' => null, 'adgbrowser' => null]);
         }
         if (isset($pac['singtemplates']) || isset($pac['clashtemplates']) || array_intersect_key($pac, array_flip(['adpswd', 'ocserv', 'dnsttPassword', 'warp', 'backup_password'])) || isset($pac['reality']['privateKey'])) {
             // templates and secrets of earlier versions, kept in the settings

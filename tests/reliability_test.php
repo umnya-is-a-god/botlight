@@ -246,4 +246,112 @@ check('successful restore keeps local exits', $restore() === 'ok' && $b->getPacC
 check('editor keeps plus and space template names distinct',
     $b->saveTemplate('A+B', 'sing', '{"id":1}')['status'] && $b->saveTemplate('A B', 'sing', '{"id":2}')['status']
     && $b->getTemplates('sing')['A+B']['id'] === 1 && $b->getTemplates('sing')['A B']['id'] === 2);
+
+$settings = new class('test', []) extends Bot {
+    public bool $track = false;
+    public int $unlocked = 0;
+    public function menu($type = false, $arg = false, $return = false) {}
+    public function xray($page = 0) {}
+    public function adguardXrayClients() {}
+    public function getPacConf()
+    {
+        if ($this->track && bot_try_lock($this->pac, fn() => null)) {
+            $this->unlocked++;
+        }
+        return parent::getPacConf();
+    }
+    public function setPacConf(array $conf)
+    {
+        if ($this->track && bot_try_lock($this->pac, fn() => null)) {
+            $this->unlocked++;
+        }
+        return parent::setPacConf($conf);
+    }
+};
+$settings->setPacConf(['hashbot' => 'demo', 'white' => ['192.0.2.1'], 'adg_allowed' => true]);
+$settings->track = true;
+$settings->setPage('12');
+$settings->setMainOutbound('custom');
+$settings->adgAllowed();
+$settings->setLang('en');
+$settings->setMainOutbound('');
+$settings->track = false;
+check('setting changes hold the PAC lock for both read and write', !$settings->unlocked);
+check('switch and field deletion preserve sibling settings', $settings->getPacConf() === [
+    'hashbot' => 'demo', 'white' => ['192.0.2.1'], 'adg_allowed' => false, 'limitpage' => 12, 'language' => 'en',
+]);
+
+// Two admins, real state.json, simulated Git and Telegram.
+class DeliveryBot extends Bot
+{
+    public string $head = 'commit-a';
+    public array $sent = [];
+    public array $replies = [];
+    public array $subjects = ['sample <change>'];
+    public function config(): array { return ['admin' => [1, 2]]; }
+    protected function upstreamCommit(): string { return $this->head; }
+    public function newCommits($limit = 10, $to = '@{u}'): array { return $this->subjects; }
+    public function versionChange(string $to): string { return 'v1 → v2'; }
+    public function request($method, $data, $json_header = 0)
+    {
+        $this->sent[] = $data;
+        return $this->replies ? array_shift($this->replies) : ['ok' => true];
+    }
+}
+
+$tg = new DeliveryBot('test', []);
+$tg->updateState(fn($state) => ['unrelated' => true] + $state);
+$tg->replies = [['ok' => false], ['ok' => true]];
+$tg->checkVersion();
+$tg->checkVersion();
+check('one failed delivery does not block the other admin or trigger an immediate retry',
+    array_column($tg->sent, 'chat_id') === [1, 2] && str_contains($tg->sent[0]['text'], '&lt;change&gt;')
+    && !isset($tg->getState()['bot_updates'][1]));
+$tg->time = 0;
+$tg->checkVersion();
+check('next check retries just the failed chat', array_column($tg->sent, 'chat_id') === [1, 2, 1]);
+$tg = new DeliveryBot('test', []);
+$tg->checkVersion();
+check('restart remembers delivered commit and preserves other state', !$tg->sent && $tg->getState()['unrelated']);
+$tg->head = 'commit-b';
+$tg->subjects = [str_repeat('я', 1500), str_repeat('ю', 2000), str_repeat('ф', 2500)];
+$tg->time = 0;
+$tg->replies = [['ok' => true], null];
+$tg->checkVersion();
+check('new commit split per chat, stop at first missing acknowledgment',
+    array_column($tg->sent, 'chat_id') === [1, 1, 2, 2, 2]
+    && !isset($tg->sent[0]['reply_markup']) && isset($tg->sent[4]['reply_markup']));
+$retry = new DeliveryBot('test', []);
+$retry->head = $tg->head;
+$retry->subjects = $tg->subjects;
+$retry->checkVersion();
+check('restart resumes at first unconfirmed part, keyboard on last part',
+    array_column($retry->sent, 'chat_id') === [1, 1] && $retry->sent[0]['text'] === $tg->sent[1]['text']
+    && !isset($retry->sent[0]['reply_markup']) && isset($retry->sent[1]['reply_markup']));
+
+$long = implode("\n", $tg->subjects);
+$chunks = $tg->splitText($long, 3096);
+check('uneven lines stay within budget including newlines', array_map('mb_strlen', $chunks) === [1501, 2001, 2500]
+    && implode('', $chunks) === $long);
+$line = str_repeat('ю😊', 3200);
+$parts = $tg->splitText($line, 3096);
+check('oversized UTF-8 line is lossless', count($parts) === 3 && implode('', $parts) === $line
+    && max(array_map('mb_strlen', $parts)) <= 3096);
+$exact = str_repeat('а', 3096) . "\n" . str_repeat('б', 3096);
+$parts = $tg->splitText($exact, 3096);
+check('newline on exact boundary survives without empty messages', implode('', $parts) === $exact
+    && !array_filter($parts, fn($part) => trim($part) === ''));
+$source = str_repeat('a', 3095) . '&amp;' . str_repeat('ж', 4000);
+$parts = $tg->splitText("<pre><code>$source</code></pre>", 3096);
+check('balanced HTML and intact entities', count($parts) === 3 && str_ends_with($parts[0], '&amp;</code></pre>')
+    && implode('', array_map('strip_tags', $parts)) === $source
+    && !array_filter($parts, fn($part) => !preg_match('~^<pre><code>[^<]+</code></pre>$~uD', $part)));
+$plain = str_repeat('<b>текст</b>', 500);
+check('plain text keeps literal tags', implode('', $tg->splitText($plain, 103, false)) === $plain);
+$tg->sent = [];
+$tg->replies = [['ok' => true], ['ok' => false]];
+$result = $tg->send(1, $long, 17, [[['text' => 'ok', 'callback_data' => '/menu']]]);
+check('a later success cannot hide failure of an earlier part', empty($result['ok']) && count($tg->sent) === 2
+    && $tg->sent[0]['reply_to_message_id'] === 17 && !$tg->sent[1]['reply_to_message_id']
+    && !isset($tg->sent[1]['reply_markup']));
 done();

@@ -81,12 +81,10 @@ trait BotAdguard
     public function setAdKey($key)
     {
         $key = strtolower(trim((string) $key));
-        $c   = $this->getPacConf();
         if ($key === '-') {
             // DoH/DoT without a ClientID again; the certificate keeps the
             // name until it is renewed, which does no harm
-            unset($c['adguardkey']);
-            $this->setPacConf($c);
+            $this->patchPacConf(['adguardkey' => null]);
             $this->adguardSync();
             $this->menu('adguard');
             return;
@@ -97,8 +95,7 @@ trait BotAdguard
             $this->send($this->input['chat'], 'wrong ClientID: a-z, 0-9 and - inside, up to 63; - deletes it');
             return;
         }
-        $c['adguardkey'] = $key;
-        $this->setPacConf($c);
+        $c = $this->patchPacConf(['adguardkey' => $key]);
         // AdGuard's allowed clients take the new ClientID now, not at the next restart
         $this->adguardSync();
         // the DoT name is in the certificate: a new one with it
@@ -208,9 +205,9 @@ trait BotAdguard
     // allowed_clients on/off (on by default)
     public function adgAllowed()
     {
-        $pac = $this->getPacConf();
-        $pac['adg_allowed'] = array_key_exists('adg_allowed', $pac) && empty($pac['adg_allowed']);
-        $this->setPacConf($pac);
+        $this->patchPacConf(fn($pac) => [
+            'adg_allowed' => array_key_exists('adg_allowed', $pac) && empty($pac['adg_allowed']),
+        ]);
         $this->adguardXrayClients();
         $this->menu('adguard');
     }

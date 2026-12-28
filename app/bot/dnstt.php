@@ -31,17 +31,11 @@ trait BotDnstt
 
     public function setdnsttDomain($text)
     {
-        $c = $this->getPacConf();
         if ($text && !$this->validHost($text = trim((string) $text))) {
             $this->send($this->input['chat'], 'wrong domain');
             return;
         }
-        if ($text) {
-            $c['dnsttDomain'] = $text;
-        } else {
-            unset($c['dnsttDomain']);
-        }
-        $this->setPacConf($c);
+        $this->patchPacConf(['dnsttDomain' => $text ?: null]);
         $this->dnsttStart();
         $this->dnstt(true); // edits the DNSTT menu message
     }

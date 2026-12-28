@@ -49,12 +49,10 @@ trait BotLists
             $this->send($this->input['chat'], 'no entries in the file: the list stays as it is');
             return $this->backXtlsList($type);
         }
-        $p = $this->getPacConf();
-        $p[$type] = $list;
         if ($type === 'includelist') {
             unset($_SESSION['pacSearch']);
         }
-        $this->saveMenuList($type, $p);
+        $this->saveMenuList($type, fn() => $list);
         $this->backXtlsList($type);
     }
 
@@ -81,7 +79,7 @@ trait BotLists
         $domains = array_filter($domains, fn($x) => !empty(trim($x)));
         if (!empty($domains)) {
             $addresses = in_array($type, ['white', 'deny'], true);
-            $conf = $addresses ? [] : $this->getPacConf();
+            $added = [];
             $wrong = [];
             foreach ($domains as $k => $v) {
                 $v = trim($v);
@@ -90,16 +88,16 @@ trait BotLists
                         $wrong[] = $v;
                         continue;
                     }
-                    $conf[$type][] = $v;
+                    $added[] = $v;
                     $last = $v;
                 } elseif ($type == 'rulessetlist' || $this->validIpOrCidr($v)) {
-                    $conf[$type][$v] = true;
+                    $added[$v] = true;
                     $last = $v;
                 } elseif (($a = idn_to_ascii($v)) === false || $a === '') {
                     // not a name idn_to_ascii can convert: told, not added as ""
                     $wrong[] = $v;
                 } else {
-                    $conf[$type][$a] = true;
+                    $added[$a] = true;
                     $last = $a;
                 }
             }
@@ -109,11 +107,13 @@ trait BotLists
             if ($type === 'includelist' && count($wrong) < count($domains)) {
                 unset($_SESSION['pacSearch']);
             }
-            $conf[$type] ??= [];
-            if ($type !== 'rulessetlist') {
-                ksort($conf[$type]);
-            }
-            $this->saveMenuList($type, $conf, $addresses);
+            $this->saveMenuList($type, function ($current) use ($added, $addresses, $type) {
+                $next = $addresses ? array_merge($current, $added) : array_replace($current, $added);
+                if ($type !== 'rulessetlist') {
+                    ksort($next);
+                }
+                return $next;
+            });
         }
         $this->backXtlsList($type, focus: $last);
     }
@@ -121,28 +121,26 @@ trait BotLists
     // Xray reads the block list from PAC during normalization. Use the same
     // lock order as the bridge settings, and undo a rejected change before
     // rendering the list. A stale button or failed import needs no restart.
-    private function saveMenuList(string $type, array $settings, bool $append = false): void
+    private function saveMenuList(string $type, Closure $edit): void
     {
         if ($type === 'rulessetlist') {
-            $this->saveRules($this->getPacConf()[$type] ?? [], $settings[$type] ?? []);
+            // saveRules compares this revision again after any downloads.
+            $before = $this->getPacConf()[$type] ?? [];
+            $this->saveRules($before, $edit($before) ?? []);
             return;
         }
         if ($type !== 'blocklist') {
-            bot_lock($this->pac, function () use ($type, $settings, $append) {
-                // A background ban may have arrived while parsing the message.
-                $pac = $this->getPacConf();
-                $pac[$type] = $append ? array_merge($pac[$type] ?? [], $settings[$type]) : ($settings[$type] ?? []);
-                $this->setPacConf($pac);
-            });
+            $this->patchPacConf(fn($pac) => [$type => $edit($pac[$type] ?? []) ?? []]);
             return;
         }
-        $this->withXrayLock(fn() => bot_lock($this->pac, function () use ($settings) {
+        $this->withXrayLock(fn() => bot_lock($this->pac, function () use ($edit) {
             $before = $next = $this->getPacConf();
-            if (($before['blocklist'] ?? []) === ($settings['blocklist'] ?? [])) {
+            $list = $edit($before['blocklist'] ?? []);
+            if (($before['blocklist'] ?? []) === ($list ?? [])) {
                 return;
             }
-            if (isset($settings['blocklist'])) {
-                $next['blocklist'] = $settings['blocklist'];
+            if ($list !== null) {
+                $next['blocklist'] = $list;
             } else {
                 unset($next['blocklist']);
             }
@@ -225,12 +223,10 @@ trait BotLists
 
     public function deleteYes($type)
     {
-        $c = $this->getPacConf();
-        unset($c[$type]);
         if ($type === 'includelist') {
             unset($_SESSION['pacSearch']);
         }
-        $this->saveMenuList($type, $c);
+        $this->saveMenuList($type, fn() => null);
         $this->backXtlsList($type);
     }
 
@@ -398,9 +394,13 @@ trait BotLists
             $page    = min($page, $all - 1);
             $page    = $page < 0 ? $all - 1 : $page;
             $domains = array_slice($domains, $page * $limit, $limit, true);
+            $nodes = null;
             foreach ($domains as $k => $v) {
                 if ($type === 'rulessetlist' && is_array($v)) {
-                    $data[] = $this->rsRow((string) $k, $v);
+                    if ($this->isExitNodeTag($v['target'])) {
+                        $nodes ??= $this->exitNodes($this->getXray());
+                    }
+                    $data[] = $this->rsRow((string) $k, $v, $nodes ?? []);
                     continue;
                 }
                 $label = $type === 'rulessetlist' ? $k : (idn_to_utf8((string) $k) ?: $k);
@@ -450,24 +450,23 @@ trait BotLists
     // $id: shortId() of the entry; an entry removed meanwhile changes nothing
     public function listPacChange($type, $action, $id, $page = 0)
     {
-        $conf = $this->getPacConf();
-        foreach ($conf[$type] ?? [] as $k => $v) {
-            if ($id === $this->shortId((string) $k)) {
-                if ($type === 'rulessetlist' && is_array($v)) {
+        $this->saveMenuList($type, function ($list) use ($type, $id, $action) {
+            foreach ($list as $key => $value) {
+                if ($id !== $this->shortId((string) $key)) {
+                    continue;
+                }
+                if ($type === 'rulessetlist' && is_array($value)) {
                     break;
                 }
-                switch ($action) {
-                    case 'change':
-                        $conf[$type][$k] = !$v;
-                        break;
-                    case 'delete':
-                        unset($conf[$type][$k]);
-                        break;
+                if ($action === 'change') {
+                    $list[$key] = !$value;
+                } elseif ($action === 'delete') {
+                    unset($list[$key]);
                 }
                 break;
             }
-        }
-        $this->saveMenuList($type, $conf);
+            return $list;
+        });
         $this->backXtlsList($type, $page);
     }
 }

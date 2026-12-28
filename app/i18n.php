@@ -28,6 +28,7 @@ $i = [
     'rs invalid' => ['en' => 'Use a unique name, a valid interval and at least one link, process or package.', 'ru' => 'Нужны уникальное имя, допустимый интервал и хотя бы одна ссылка, процесс или пакет.'],
     'rs scope' => ['en' => 'PROXY follows server settings. DIRECT bypasses the server. Server direct, WARP and nodes apply to the combined lists for all VLESS users, including Happ.', 'ru' => 'PROXY следует настройкам сервера. DIRECT обходит сервер. Server direct, WARP и ноды действуют по сумме списков для всех пользователей VLESS, включая Happ.'],
     'rs retry' => ['en' => 'Update failed. Using the last verified list.', 'ru' => 'Обновить не удалось. Используется последняя проверенная версия.'],
+    'rs missing node' => ['en' => 'Node missing. When enabled, this rule blocks matching traffic. Restore the node or choose another exit.', 'ru' => 'Нода отсутствует. При включённом правиле трафик по нему блокируется. Верните ноду или выберите другой выход.'],
     'rs skip' => ['en' => 'Skip', 'ru' => 'Пропустить'],
     'rs save' => ['en' => 'Save', 'ru' => 'Сохранить'],
     'rs rename' => ['en' => 'Rename', 'ru' => 'Переименовать'],

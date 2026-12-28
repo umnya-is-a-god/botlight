@@ -28,6 +28,7 @@ class RulesTestBot extends Bot
 {
     public array $xr;
     public array $buttons = [];
+    public string $message = '';
     public int $calls = 0;
     public int $starts = 0;
     public bool $fail = false;
@@ -69,6 +70,7 @@ class RulesTestBot extends Bot
         }
         $rows = json_decode($data['reply_markup'] ?? '{}', true)['inline_keyboard'] ?? [];
         if ($rows) {
+            $this->message = $data['text'] ?? '';
             $this->buttons = array_column(array_merge(...$rows), 'text', 'callback_data');
             foreach ($this->buttons as $command => $label) {
                 if (strlen($command) > 64 || $label === '' || count($this->buttons) > 100) {
@@ -177,6 +179,29 @@ $b->happRouting('auto');
 $backup = $b->exportPac();
 check('snapshot in backup, credentials absent', isset($backup['ruleSnapshots'][$id]) && !str_contains(json_encode($backup), 'exit.example.net'));
 $b->xtlsrulesset();
+$original = $b->xr;
+$startsBeforeView = $b->starts;
+check('existing Ruleset node has its usual label', in_array('→ DE', $b->buttons, true));
+$b->xr = $b->withoutExitNodes($b->xr);
+$b->xtlsrulesset();
+check('missing node marked in list', in_array('⛔ node-DE', $b->buttons, true));
+$b->tap('open');
+check('missing node explained on card', in_array('⛔ node-DE', $b->buttons, true)
+    && str_contains($b->message, 'Node missing') && !str_contains($b->message, 'exit.example.net'));
+$b->tap('step', 'process');
+check('process editor warns about missing node', str_contains($b->message, '⛔ node-DE'));
+$b->language = 'ru';
+$b->tap('step', 'edit');
+$b->tap('step', 'package');
+check('package editor warns in Russian', str_contains($b->message, 'Нода отсутствует'));
+$b->tap('step', 'edit');
+$b->tap('step', 'exit');
+check('absent node cannot be selected', !str_contains(implode(' ', array_keys($b->buttons)), 'choose node-DE'));
+$b->language = 'en';
+$b->xr = $original;
+$b->xtlsrulesset();
+check('restored node clears warning without editing or restarting', in_array('→ DE', $b->buttons, true)
+    && $b->starts === $startsBeforeView && $list() === $backup['rulessetlist']);
 $b->input['from'] = 2;
 $b->tap('toggle');
 check('secondary admin cannot disable server rules', $list()[$id]['enabled']);

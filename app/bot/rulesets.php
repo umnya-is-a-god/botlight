@@ -253,8 +253,7 @@ trait BotRuleSets
                     $published = true;
                 }
                 if ($before !== $next) {
-                    $pac['rulessetlist'] = $next;
-                    $this->setPacConf($pac);
+                    $this->patchPacConf(['rulessetlist' => $next]);
                 }
             } catch (Throwable $e) {
                 $this->candidateRules = $this->candidateAppTargets = null;

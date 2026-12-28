@@ -626,15 +626,14 @@ trait BotBackup
     public function setBackup($text)
     {
         $text = trim($text);
-        $c    = $this->getPacConf();
         if (empty($text)) {
-            $c['backup'] = '';
+            $this->patchPacConf(['backup' => '']);
         } elseif ($b = $this->backupSchedule($text)) {
-            $c['backup'] = implode(' / ', [date('Y-m-d H:i', $b[0]), trim(explode('/', $text, 2)[1])]);
+            $schedule = implode(' / ', [date('Y-m-d H:i', $b[0]), trim(explode('/', $text, 2)[1])]);
+            $this->patchPacConf(['backup' => $schedule]);
         } else {
             $this->send($this->input['from'], htmlspecialchars($text) . ' - wrong format, the period is an hour at least');
         }
-        $this->setPacConf($c);
         $this->menu('config');
     }
 }

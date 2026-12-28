@@ -5,9 +5,8 @@ trait BotMenu
 {
     public function setLang($lang)
     {
-        $conf = $this->getPacConf();
-        $this->language = $conf['language'] = $lang;
-        $this->setPacConf($conf);
+        $this->patchPacConf(['language' => $lang]);
+        $this->language = $lang;
         $this->menu('config');
     }
 
@@ -49,11 +48,9 @@ trait BotMenu
             $this->send($this->input['chat'], 'wrong number: 1-100');
             return;
         }
-        $c = $this->getPacConf();
-        $c['limitpage'] = (int) $text;
-        $this->setPacConf($c);
+        $this->patchPacConf(['limitpage' => (int) $text]);
         // the polling process keeps one Bot object: apply without a restart
-        $this->limit = $c['limitpage'];
+        $this->limit = (int) $text;
         $this->menu('config');
     }
 

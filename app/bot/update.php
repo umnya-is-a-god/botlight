@@ -69,39 +69,54 @@ trait BotUpdate
         $this->send($this->input['chat'], $text);
     }
 
+    protected function upstreamCommit(): string
+    {
+        return trim((string) exec('git -C / rev-parse --verify @{u} 2>/dev/null'));
+    }
+
+    private function notifyBotUpdate(array $admins): void
+    {
+        $head = $this->upstreamCommit();
+        if ($head === '' || !($commits = $this->newCommits(10, $head))) {
+            return;
+        }
+        $title = $this->versionChange($head);
+        $text = ($title === '' ? '' : "$title\n") . '- ' . implode("\n- ", array_map(fn($e) => htmlspecialchars($e), $commits));
+        $parts = $this->splitText($text, self::MESSAGE_SIZE);
+        $buttons = [[
+            ['text' => $this->i18n('changelog'), 'callback_data' => '/changelog'],
+            ['text' => $this->i18n('update bot'), 'callback_data' => '/applyupdatebot'],
+        ]];
+        $receipts = $this->getState()['bot_updates'] ?? [];
+        foreach (array_unique($admins) as $chat) {
+            // Resume on the next hourly check, even after a restart. Never
+            // hold the state lock during a call to Telegram.
+            $receipt = $receipts[$chat] ?? [];
+            $start = ($receipt['commit'] ?? '') === $head ? $receipt['sent'] : 0;
+            for ($i = $start; $i < count($parts); $i++) {
+                $result = $this->send($chat, $parts[$i], 0, $i === array_key_last($parts) ? $buttons : false);
+                if (empty($result['ok'])) {
+                    break;
+                }
+                $this->updateState(function ($state) use ($chat, $head, $i) {
+                    $state['bot_updates'][$chat] = ['commit' => $head, 'sent' => $i + 1];
+                    return $state;
+                });
+            }
+        }
+    }
+
     public function checkVersion()
     {
         try {
             $c = $this->config();
             if (!empty($c['admin']) && (empty($this->time) || ((time() - $this->time) > 3600))) {
                 $this->time = time();
-                $last       = trim(exec('git -C / rev-parse @{u} 2>/dev/null'));
-                $commits    = $this->newCommits();
-                if (!empty($last) && !empty($commits) && $last != $this->last) {
-                    $this->last = $last;
-                    $current    = trim(exec('git -C / show HEAD:VERSION 2>/dev/null'));
-                    $new        = trim(exec('git -C / show @{u}:VERSION 2>/dev/null'));
-                    $title      = $new && $new != $current ? "v$current → v$new\n" : '';
-                    foreach ($c['admin'] as $k => $v) {
-                        $this->send($v, $title . "- " . implode("\n- ", array_map(fn($e) => htmlspecialchars($e), $commits)), 0, [
-                            [
-                                [
-                                    'text'          => $this->i18n('changelog'),
-                                    'callback_data' => "/changelog",
-                                ],
-                                [
-                                    'text'          => $this->i18n('update bot'),
-                                    'callback_data' => "/applyupdatebot",
-                                ],
-                            ]
-                        ]);
-                    }
-                }
+                $this->notifyBotUpdate($c['admin']);
                 // autoupdate: signed release tags only, never a plain commit
                 $pac = $this->getPacConf();
                 if (!empty($pac['autoupdate']) && $this->signingKey() && ($tag = $this->newTag()) !== '' && ($pac['autoupdate_tried'] ?? '') !== $tag) {
-                    $pac['autoupdate_tried'] = $tag;
-                    $this->setPacConf($pac);
+                    $this->patchPacConf(['autoupdate_tried' => $tag]);
                     $this->input['chat'] = $this->input['from'] = $c['admin'][0];
                     $this->send($c['admin'][0], "autoupdate to $tag:\n- " . implode("\n- ", array_map(fn($e) => htmlspecialchars($e), $this->newCommits(30, "refs/tags/$tag"))));
                     $this->startUpdate("tag:$tag");
@@ -594,9 +609,7 @@ trait BotUpdate
                 @unlink($f);
             }
         }
-        $pac = $this->getPacConf();
-        unset($pac['restart']);
-        $this->setPacConf($pac);
+        $this->patchPacConf(['restart' => null]);
     }
 
     // a plain settings file of an earlier version into data/backup (root only); its name there, or '' if it could not be copied
@@ -626,12 +639,14 @@ trait BotUpdate
     // autoupdate installs signed release tags only: not without the key
     public function autoupdate()
     {
-        $p = $this->getPacConf();
-        if (empty($p['autoupdate']) && !$this->signingKey()) {
+        $blocked = false;
+        $this->patchPacConf(function ($pac) use (&$blocked) {
+            $blocked = empty($pac['autoupdate']) && !$this->signingKey();
+            return $blocked ? [] : ['autoupdate' => empty($pac['autoupdate'])];
+        });
+        if ($blocked) {
             return $this->answer($this->input['callback_id'], 'autoupdate needs the release signing key: put it into data/update-signing-key on the server (a GPG public key or an SSH allowed signers line)', true);
         }
-        $p['autoupdate'] = empty($p['autoupdate']);
-        $this->setPacConf($p);
         $this->menu('config');
     }
 }

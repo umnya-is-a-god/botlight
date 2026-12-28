@@ -3,6 +3,7 @@
 // Telegram Bot API: messages, files, prompts for input: methods of class Bot (app/bot.php)
 trait BotTelegram
 {
+    private const MESSAGE_SIZE = 3096;
     private int $pollDelay = 0;
     private bool $callbackAnswered = false;
 
@@ -259,64 +260,86 @@ trait BotTelegram
                 'selective'               => true,
             ];
         }
-        $length = 3096;
-        if (mb_strlen($text, 'utf-8') > $length) {
-            $tails = $this->splitText($text, $length);
-            foreach ($tails as $k => $v) {
-                $data = [
-                    'chat_id'                  => $chat,
-                    'text'                     => "$v\n",
-                    'parse_mode'               => $mode,
-                    // no link previews: messages carry subscription links
-                    'link_preview_options'     => json_encode(['is_disabled' => true]),
-                    'disable_notification'     => $disable_notification,
-                    'reply_to_message_id'      => 0 == $k && $to > 0 ? $to : false,
-                ];
-                if ($k == array_key_last($tails)) {
-                    if ($extra) {
-                        $data['reply_markup'] = json_encode($extra);
-                    }
-                }
-                $r = $this->request('sendMessage', $data);
-            }
-        } else {
+        $parts = $this->splitText($text, self::MESSAGE_SIZE, strtolower((string) $mode) === 'html');
+        foreach ($parts as $index => $part) {
             $data = [
                 'chat_id'                  => $chat,
-                'text'                     => $text,
+                'text'                     => $part,
                 'parse_mode'               => $mode,
                 'link_preview_options'     => json_encode(['is_disabled' => true]),
                 'disable_notification'     => $disable_notification,
-                'reply_to_message_id'      => $to,
+                'reply_to_message_id'      => $index === 0 ? $to : false,
             ];
-            if (!empty($extra)) {
+            if ($extra && $index === array_key_last($parts)) {
                 $data['reply_markup'] = json_encode($extra);
             }
             $r = $this->request('sendMessage', $data);
+            if (empty($r['ok'])) {
+                return $r;
+            }
         }
         return $r;
     }
 
-    public function splitText($text, $size = 4096)
+    // Telegram counts text after parsing HTML. Keep whole lines when possible,
+    // carry open tags across messages and never cut a character or an entity.
+    public function splitText($text, $size = 4096, bool $html = true): array
     {
-        $tails = preg_split('~\n~', $text);
-        if (!empty($tails)) {
-            foreach ($tails as $v) {
-                $lines[] = [
-                    'length' => mb_strlen($v, 'utf-8'),
-                    'text'   => $v,
-                ];
-            }
-            $i      = 0;
-            $output = [];
-            foreach ($lines as $v) {
-                $i += $v['length'];
-                $k  = (int) ceil($i / $size);
-                $output[$k] = ($output[$k] ?? '') . $v['text'] . "\n";
-            }
-            return array_values($output);
-        } else {
+        $size = max(1, (int) $size);
+        if (mb_strlen($text, 'UTF-8') <= $size) {
             return [$text];
         }
+        $parts = $open = $close = [];
+        $part = '';
+        $used = 0;
+        $flush = static function () use (&$parts, &$part, &$used, &$open, &$close, $html) {
+            if (trim($html ? strip_tags($part) : $part) !== '') {
+                $parts[] = $part . implode('', array_reverse($close));
+            }
+            $part = implode('', $open);
+            $used = 0;
+        };
+        foreach (preg_split('~(?<=\n)~', $text, -1, PREG_SPLIT_NO_EMPTY) as $line) {
+            $visible = $html ? html_entity_decode(strip_tags($line), ENT_QUOTES | ENT_HTML5, 'UTF-8') : $line;
+            $chars = mb_strlen($visible, 'UTF-8');
+            if ($used && $used + $chars > $size) {
+                $flush();
+            }
+            // An exact multiple followed by a newline would otherwise leave
+            // that newline alone in an unsendable, blank message.
+            $limit = $size > 1 && $chars > $size && $chars % $size === 1 && str_ends_with($visible, "\n")
+                ? $size - 1 : $size;
+            $tokens = $html ? preg_split('~(</?[a-z][a-z0-9-]*(?:\s+[^>]*)?>|&(?:amp|lt|gt|quot|#\d+|#x[\da-f]+);)~i',
+                $line, -1, PREG_SPLIT_DELIM_CAPTURE | PREG_SPLIT_NO_EMPTY) : [$line];
+            foreach ($tokens as $token) {
+                if ($html && preg_match('~^<(/?)([a-z][a-z0-9-]*)\b~i', $token, $tag)) {
+                    if ($tag[1] === '/') {
+                        array_pop($open);
+                        array_pop($close);
+                    } else {
+                        $open[] = $token;
+                        $close[] = "</{$tag[2]}>";
+                    }
+                    $part .= $token;
+                    continue;
+                }
+                $length = $html && $token[0] === '&' && str_ends_with($token, ';')
+                    ? mb_strlen(html_entity_decode($token, ENT_QUOTES | ENT_HTML5, 'UTF-8'), 'UTF-8')
+                    : mb_strlen($token, 'UTF-8');
+                while ($used + $length > $limit) {
+                    $take = $limit - $used;
+                    $part .= mb_substr($token, 0, $take, 'UTF-8');
+                    $token = mb_substr($token, $take, null, 'UTF-8');
+                    $length -= $take;
+                    $flush();
+                    $limit = $size;
+                }
+                $part .= $token;
+                $used += $length;
+            }
+        }
+        $flush();
+        return $parts ?: [''];
     }
 
     public function sendPhoto($chat, $id_url_cFile, $caption = false, $to = false)

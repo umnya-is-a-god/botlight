@@ -100,19 +100,13 @@ trait BotOpenconnect
 
     public function chOcSubdomain($domain)
     {
-        $pac = $this->getPacConf();
         // a DNS label: it goes into the nginx SNI map, ocserv.conf and the certificate
         $domain = strtolower(trim((string) $domain));
         if ($domain !== '-1' && !preg_match('~^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$~D', $domain)) {
             $this->send($this->input['chat'], 'wrong subdomain: a-z, 0-9, -');
             return $this->menu('oc');
         }
-        if ($domain === '-1') {
-            unset($pac["oc_domain"]);
-        } else {
-            $pac["oc_domain"] = $domain;
-        }
-        $this->setPacConf($pac);
+        $pac = $this->patchPacConf(['oc_domain' => $domain === '-1' ? null : $domain]);
         // addDomain() applies the saved label once a base domain exists.
         if (empty($pac['domain'])) {
             return $this->menu('oc');

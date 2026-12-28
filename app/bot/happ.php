@@ -143,8 +143,7 @@ trait BotHapp
             return;
         }
         if (in_array($choice, ['manual', 'off', 'auto'], true)) {
-            $pac['happMode'] = $choice;
-            $this->setPacConf($pac);
+            $pac = $this->patchPacConf(['happMode' => $choice]);
         }
         $rows = [];
         $mode = $this->happMode($pac);
@@ -166,21 +165,16 @@ trait BotHapp
     public function setHappRouting($text)
     {
         $text = trim((string) $text);
-        $pac = $this->getPacConf();
         if ($text === '-' || $text === '') {
-            if ($this->happMode($pac) === 'manual') {
-                $pac['happMode'] = 'off';
-            }
-            unset($pac['happrouting']);
+            $this->patchPacConf(fn($pac) => ['happrouting' => null]
+                + ($this->happMode($pac) === 'manual' ? ['happMode' => 'off'] : []));
         } elseif ($this->validHappRouting($text)) {
-            $pac['happrouting'] = $text;
-            $pac['happMode'] = 'manual';
+            $this->patchPacConf(['happrouting' => $text, 'happMode' => 'manual']);
         } else {
             $this->send($this->input['chat'], $this->i18n('prompt happ routing'));
             $this->happRouting();
             return;
         }
-        $this->setPacConf($pac);
         $this->happRouting();
     }
 }
