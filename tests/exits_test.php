@@ -400,8 +400,9 @@ $b->xrayUpdateRules();
 check('disabled entries stay out of Xray on restart', $b->xr == $merged && !str_contains(json_encode($b->xr['routing']), 'test.org'));
 $click('/routes');
 $counts = array_column(array_merge(...$b->buttons), 'text', 'callback_data');
-check('one selector, one destination list', array_keys($counts) === ['/ex global', '/exRules', '/xtlsblock', '/torrents on', '/xtlsrulesset', '/happRouting', '/xray']
-    && $counts['/ex global'] === 'Default exit · vpn.example.org');
+check('one selector, one destination list', array_keys($counts) === [
+    '/ex global', '/exRules', '/xtlsblock', '/torrents on', '/xtlsrulesset', '/ruleUpdate', '/happRouting', '/xray',
+] && $counts['/ex global'] === 'Default exit · vpn.example.org' && $counts['/ruleUpdate'] === 'Rule auto-update · 5 min');
 check('routes totals include disabled', str_ends_with($counts['/exRules'], ' · 5') && str_ends_with($counts['/xtlsblock'], ' · 1')
     && $counts['/xtlsrulesset'] === 'Ruleset · 0');
 $click('/xtlswarp');
@@ -435,6 +436,7 @@ foreach (['si', 'cl'] as $type) {
     $config = $profile($type);
     if ($type === 'si') {
         $providers = array_column($config['route']['rule_set'], 'url', 'tag');
+        $intervals = array_column($config['route']['rule_set'], 'update_interval', 'tag');
         $labels = [];
         foreach ($config['route']['rules'] as $r) {
             if (($r['outbound'] ?? '') === 'proxy') {
@@ -444,10 +446,12 @@ foreach (['si', 'cl'] as $type) {
         check('sing-box distinct labels retain VLESS', $labels === array_map(fn($name) => [$name], array_keys($expected)));
     } else {
         $providers = array_map(fn($p) => $p['url'] ?? '', $config['rule-providers']);
+        $intervals = array_map(fn($p) => $p['interval'] ?? null, $config['rule-providers']);
         check('mihomo honours template order and original action',
             array_slice($config['rules'], 3, -1) === array_map(fn($name) => "RULE-SET, $name, PROXY", array_keys($expected)));
     }
     foreach ($expected as $name => $items) {
+        check("$type $name inherits PAC interval", $intervals[$name] === ($type === 'si' ? '5m' : 300));
         check("$type $name refresh", $loadSet($providers[$name]) === [$name => $items]);
     }
     $b->xr['exitRules']['added.example'] = 'node-West_123-ABC';

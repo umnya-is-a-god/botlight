@@ -176,6 +176,38 @@ check('return to manual', $b->happProfile($b->getPacConf(), $uid) === $b->happRo
 $b->happRouting('off');
 check('explicit off', $b->happProfile($b->getPacConf(), $uid) === 'happ://routing/off');
 $b->happRouting('auto');
+
+$click = function (string $callback) use ($b) {
+    $b->input['callback'] = $callback;
+    $b->action();
+};
+$before = $b->getPacConf();
+$click('/ruleUpdate');
+check('rule update opens without writing and offers only three intervals', $b->getPacConf() === $before
+    && $b->buttons === ['/ruleUpdate 1' => '1 min', '/ruleUpdate 5' => '✓ 5 min', '/ruleUpdate 30' => '30 min', '/routes' => 'back']
+    && str_contains($b->message, 'Domains and subnets') && str_contains($b->message, 'SRS/MRS'));
+foreach ([1, 5, 30] as $minutes) {
+    $click("/ruleUpdate $minutes");
+    check("select $minutes min without changing other settings", $b->buttons["/ruleUpdate $minutes"] === "✓ $minutes min"
+        && $b->getPacConf() === $before + ['ruleUpdateMinutes' => $minutes]);
+    $si = array_column($b->profile('si', $uid)['route']['rule_set'], 'update_interval', 'tag');
+    $cl = $b->profile('cl', $uid)['rule-providers'];
+    foreach (['pac', 'block', 'server-direct'] as $name) {
+        check("$name updates every $minutes min in both clients",
+            $si[$name] === $minutes . 'm' && $cl[$name]['interval'] === $minutes * 60);
+    }
+    check("card interval, Happ and Xray unchanged at $minutes min", $si['YouTube-node-DE'] === '21600s'
+        && $cl['YouTube-node-DE']['interval'] === 21600 && $happ($uid) === $p && $b->calls === 2 && $b->starts === 1);
+}
+$click('/ruleUpdate 15');
+$b->language = 'ru';
+$click('/routes');
+check('invalid choice ignored and back shows saved interval', $b->buttons['/ruleUpdate'] === 'Автообновление правил · 30 мин');
+$click('/ruleUpdate');
+check('Russian update scope and selection', $b->buttons['/ruleUpdate 30'] === '✓ 30 мин'
+    && str_contains($b->message, 'PAC') && str_contains($b->message, 'Блокировка')
+    && str_contains($b->message, 'Домены и подсети') && str_contains($b->message, 'подписки'));
+$b->language = 'en';
 $backup = $b->exportPac();
 check('snapshot in backup, credentials absent', isset($backup['ruleSnapshots'][$id]) && !str_contains(json_encode($backup), 'exit.example.net'));
 $b->xtlsrulesset();

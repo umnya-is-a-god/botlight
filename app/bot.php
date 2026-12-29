@@ -613,6 +613,9 @@ class Bot
             case preg_match('~^/(?:routes|xtlswarp)(?: \d+)?$~', $this->input['callback']):
                 $this->routes();
                 break;
+            case preg_match('~^/ruleUpdate(?: ([1-9][0-9]?))?$~D', $this->input['callback'], $m):
+                $this->ruleUpdateMenu((int) ($m[1] ?? 0));
+                break;
             case preg_match('~^/xtlsrulesset(?: (\d+))?$~', $this->input['callback'], $m):
                 $this->xtlsrulesset(($m[1] ?? null) ?: 0);
                 break;

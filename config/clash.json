@@ -115,7 +115,7 @@
             "type": "RULE-SET",
             "list": "~block~",
             "action": "REJECT",
-            "interval": 60,
+            "interval": 300,
             "behavior": "classical",
             "name": "block"
         },
@@ -133,7 +133,7 @@
             "type": "RULE-SET",
             "list": "~pac~",
             "action": "PROXY",
-            "interval": 60,
+            "interval": 300,
             "behavior": "classical",
             "name": "pac"
         },

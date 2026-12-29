@@ -1,6 +1,12 @@
 <?php
 
 $i = [
+    'rule auto-update' => ['en' => 'Rule auto-update', 'ru' => 'Автообновление правил'],
+    'min' => ['en' => 'min', 'ru' => 'мин'],
+    'rule update note' => [
+        'en' => "Choose how often sing-box and mihomo check these lists for changes.\n\n• PAC\n• Block\n• Domains and subnets with a selected exit\n\nSRS/MRS use the interval on each Ruleset card. This setting does not affect Process, Package, Happ or Xray.\n\nThe new interval takes effect when the device refreshes its subscription.",
+        'ru' => "Выберите, как часто sing-box и mihomo будут проверять эти списки.\n\n• PAC\n• Блокировка\n• Домены и подсети с выбранным выходом\n\nДля SRS/MRS действует интервал из карточки Ruleset. Настройка не влияет на Process, Package, Happ и Xray.\n\nНовый интервал начнёт действовать после обновления подписки на устройстве.",
+    ],
     'torrent block' => ['en' => 'Block torrents', 'ru' => 'Блокировать торренты'],
     'torrent note' => ['en' => 'Switching the torrent filter restarts Xray and may interrupt VLESS connections.', 'ru' => 'Переключение блокировки торрентов перезапускает Xray и может прервать подключения VLESS.'],
     'torrent cached' => ['en' => 'Tracker update failed. Using the last verified list.', 'ru' => 'Не удалось обновить трекеры. Используется последний проверенный список.'],

@@ -1112,6 +1112,10 @@ trait BotXray
                 'callback_data' => "/xtlsrulesset",
             ]],
             [[
+                'text' => $this->i18n('rule auto-update') . ' · ' . $this->ruleUpdateMinutes($pac) . ' ' . $this->i18n('min'),
+                'callback_data' => '/ruleUpdate',
+            ]],
+            [[
                 'text'          => $this->i18n('happ routing') . ': ' . $this->i18n('happ ' . $this->happMode($pac)),
                 'callback_data' => '/happRouting',
             ]],

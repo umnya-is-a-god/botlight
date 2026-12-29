@@ -2,6 +2,25 @@
 
 trait BotRuleSetMenu
 {
+    private function ruleUpdateMenu(int $choice): void
+    {
+        $pac = in_array($choice, self::RULE_UPDATE_MINUTES, true)
+            ? $this->patchPacConf(['ruleUpdateMinutes' => $choice])
+            : $this->getPacConf();
+        $current = $this->ruleUpdateMinutes($pac);
+        $options = [];
+        foreach (self::RULE_UPDATE_MINUTES as $minutes) {
+            $options[] = [
+                'text' => ($minutes === $current ? '✓ ' : '') . $minutes . ' ' . $this->i18n('min'),
+                'callback_data' => "/ruleUpdate $minutes",
+            ];
+        }
+        $this->exitPage('<b>' . $this->i18n('rule auto-update') . "</b>\n\n" . $this->i18n('rule update note'), [
+            $options,
+            [['text' => $this->i18n('back'), 'callback_data' => '/routes']],
+        ]);
+    }
+
     private function rsButton(string $text, string $action, string $token, string $value = ''): array
     {
         return ['text' => $text, 'callback_data' => rtrim("/rs $action $token $value")];

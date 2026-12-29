@@ -3,6 +3,14 @@
 // Subscriptions (sing-box, mihomo, Happ) and their templates: methods of class Bot (app/bot.php)
 trait BotSubscription
 {
+    private const RULE_UPDATE_MINUTES = [1, 5, 30];
+
+    private function ruleUpdateMinutes(array $pac): int
+    {
+        $minutes = $pac['ruleUpdateMinutes'] ?? null;
+        return in_array($minutes, self::RULE_UPDATE_MINUTES, true) ? $minutes : 5;
+    }
+
     public function templateAdd($type)
     {
         $this->prompt($this->i18n('send the template file:'), $this->i18n('send the template file:'), 'addTemplate', [$type]);
@@ -395,6 +403,28 @@ trait BotSubscription
         return [$source, $sets];
     }
 
+    // Set the interval before splitting PAC into per-exit lists. Match the
+    // template placeholders so unrelated providers keep their own schedules.
+    private function applyRuleInterval(array &$c, int $minutes): void
+    {
+        $lists = ['~pac~', '~block~', '~warp~'];
+        foreach ($c['rules'] ?? [] as $i => $rule) {
+            if (($rule['type'] ?? '') === 'RULE-SET' && in_array($rule['list'] ?? null, $lists, true)) {
+                $c['rules'][$i]['interval'] = $minutes * 60;
+            }
+        }
+        foreach ($c['route']['rules'] ?? [] as $i => $rule) {
+            foreach ($rule['createruleset'] ?? [] as $j => $set) {
+                foreach ($set['rules'] ?? [] as $match) {
+                    if (in_array($match['domain_suffix'] ?? null, $lists, true)) {
+                        $c['route']['rules'][$i]['createruleset'][$j]['interval'] = $minutes . 'm';
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
     // Expand only a standard ~pac~ provider. Preserve its outbound and position
     // relative to the template's own block, process and direct rules.
     private function labelExitProviders(array $c, bool $sing, array $sets, string $source): array
@@ -715,10 +745,13 @@ trait BotSubscription
                 }
                 break;
         }
-        if ($requested === '' && $routes) {
-            [$source, $sets] = $this->exitProviders($routes, $included);
-            if (count($sets) > 1) {
-                $c = $this->labelExitProviders($c, $type === 'sing', $sets, $source);
+        if ($requested === '') {
+            $this->applyRuleInterval($c, $this->ruleUpdateMinutes($pac));
+            if ($routes) {
+                [$source, $sets] = $this->exitProviders($routes, $included);
+                if (count($sets) > 1) {
+                    $c = $this->labelExitProviders($c, $type === 'sing', $sets, $source);
+                }
             }
         }
         $templateJson = json_encode($c);
