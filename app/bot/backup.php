@@ -67,17 +67,30 @@ trait BotBackup
         }
         // the last scheduled time; one backup per period, also after a pause
         $due  = $start + intdiv($now - $start, $period) * $period;
-        $done = false;
-        $this->updateState(function ($st) use ($c, $due, $now, &$done) {
-            // earlier versions kept the time in the settings
-            if (($st['last_backup_time'] ?? $c['last_backup_time'] ?? 0) < $due) {
-                $st['last_backup_time'] = $now;
-                $done = true;
+        // A missing password needs one reminder per period.
+        $canSend = fn($st) => ($st['last_backup_time'] ?? $c['last_backup_time'] ?? 0) < $due
+            && (($st['backup_due'] ?? null) !== $due || (($st['backup_retry'] ?? 0) <= $now && $this->backupKey()));
+        if (!$canSend($this->getState())) {
+            return;
+        }
+        // Recheck under the state lock. Reserve an attempt, not a whole period.
+        $claimed = false;
+        $this->updateState(function ($st) use ($canSend, $due, $now, &$claimed) {
+            if ($canSend($st)) {
+                $st['backup_due'] = $due;
+                $st['backup_retry'] = $now + 900;
+                $claimed = true;
             }
             return $st;
         });
-        if ($done) {
-            $this->sendBackup();
+        if ($claimed && $this->sendBackup()) {
+            $this->updateState(function ($st) use ($due, $now) {
+                if (($st['backup_due'] ?? null) === $due) {
+                    $st['last_backup_time'] = $now;
+                    unset($st['backup_due'], $st['backup_retry']);
+                }
+                return $st;
+            });
         }
     }
 
@@ -371,13 +384,20 @@ trait BotBackup
         return $xr;
     }
 
+    private function restoreRoutes(array $json): bool
+    {
+        return !empty($json['xray']) || isset($json['pac']['warplist']) || isset($json['pac']['warp_mode'])
+            || isset($json['pac']['ruleSnapshots'])
+            || $this->appTargets($json['pac']['rulessetlist'] ?? []);
+    }
+
     // Test the user-supplied configs before changing any active file.
     // Tests run again on commit, including the generated nginx configs.
     protected function checkRestore(array $json): void
     {
-        if (!empty($json['xray']) || isset($json['pac']['warplist']) || isset($json['pac']['warp_mode'])) {
+        if ($this->restoreRoutes($json)) {
             $xr = $this->xrayNormalize($this->restoredXray($json), $json['pac']);
-            $this->applyConfig(BOT_DATA . '/xray/xray.json', json_encode($xr, JSON_THROW_ON_ERROR), 'xr', self::XRAY_TEST, checkOnly: true);
+            $this->applyConfig(BOT_DATA . '/xray/xray.json', json_encode($this->runtimeXray($xr), JSON_THROW_ON_ERROR), 'xr', self::XRAY_TEST, checkOnly: true);
         }
         $certs = [];
         try {
@@ -443,6 +463,17 @@ trait BotBackup
                     return 'restore rejected';
                 }
                 unset($json['oc'], $json['ocu']);
+            }
+            if (!empty($json['pac'])) {
+                $list = $json['pac']['rulessetlist'] ?? [];
+                $this->checkCards($list);
+                $this->checkRuleCache($list, $json['pac']['ruleSnapshots'] ?? []);
+                // Retain the need to rebuild Xray even after importPac
+                // replaces the last server list or application credential.
+                $current = $this->getPacConf()['rulessetlist'] ?? [];
+                if ($this->forcedCards($current) || $this->appTargets($current)) {
+                    $json['pac']['ruleSnapshots'] ??= [];
+                }
             }
             $this->checkRestore($json);
         } catch (Throwable $e) {
@@ -536,7 +567,7 @@ trait BotBackup
             $this->startAd();
         }
         // xray
-        if (!empty($json['xray']) || isset($json['pac']['warplist']) || isset($json['pac']['warp_mode'])) {
+        if ($this->restoreRoutes($json)) {
             $out[] = 'update xray';
             $this->update($this->input['chat'], $this->input['message_id'], implode("\n", $out));
             if (!$this->xrayUpdateRules($this->restoredXray($json))) {
@@ -554,7 +585,6 @@ trait BotBackup
             // Xray was restarted by this import: what the old process
             // counted ("session") belongs to the totals now
             $st = $this->sessionToGlobal((array) $json['xraystats']);
-            unset($st['xray_uptime']);
             $this->setXrayStats($st);
         }
         // ocserv
@@ -596,15 +626,14 @@ trait BotBackup
     public function setBackup($text)
     {
         $text = trim($text);
-        $c    = $this->getPacConf();
         if (empty($text)) {
-            $c['backup'] = '';
+            $this->patchPacConf(['backup' => '']);
         } elseif ($b = $this->backupSchedule($text)) {
-            $c['backup'] = implode(' / ', [date('Y-m-d H:i', $b[0]), trim(explode('/', $text, 2)[1])]);
+            $schedule = implode(' / ', [date('Y-m-d H:i', $b[0]), trim(explode('/', $text, 2)[1])]);
+            $this->patchPacConf(['backup' => $schedule]);
         } else {
             $this->send($this->input['from'], htmlspecialchars($text) . ' - wrong format, the period is an hour at least');
         }
-        $this->setPacConf($c);
         $this->menu('config');
     }
 }

@@ -134,33 +134,53 @@ trait BotExits
             ['type' => 'field', 'inboundTag' => ['api'], 'outboundTag' => 'api'],
             $private,
         ];
+        if (isset($xr['blockedTrackers'])) {
+            $rules = array_merge($rules, $this->torrentRules($xr));
+        }
         $blocked = array_map('strval', array_keys(array_filter($pac['blocklist'] ?? [])));
         $ips = array_values(array_filter($blocked, [$this, 'validIpOrCidr']));
-        foreach (['domain' => array_values(array_diff($blocked, $ips)), 'ip' => $ips] as $field => $list) {
+        // Bare strings in Xray match substrings. Match the same suffixes as the clients.
+        $blockedDomains = array_map(fn($host) => "domain:$host", array_values(array_diff($blocked, $ips)));
+        foreach (['domain' => $blockedDomains, 'ip' => $ips] as $field => $list) {
             if ($list) {
                 $rules[] = ['type' => 'field', 'outboundTag' => 'block', $field => $list];
             }
         }
 
+        // Suffixes with equal depth cannot shadow one another. Likewise for
+        // equal-length prefixes. Batch them by exit to keep validation fast.
         $domains = $networks = [];
         foreach ($this->activeExitRules($xr) as $value => $tag) {
             if ($this->validIpOrCidr($value)) {
-                $networks[$value] = $tag;
+                $bits = (int) (explode('/', $value)[1] ?? (str_contains($value, ':') ? 128 : 32));
+                $networks[$bits][$target($tag)][] = $value;
             } elseif ($this->validHost($value)) {
-                $domains[$value] = $tag;
+                $domains[substr_count($value, '.')][$target($tag)][] = "domain:$value";
             } else {
                 throw new InvalidArgumentException('Invalid route destination');
             }
         }
-        // Longest domain suffix and longest network prefix first.
-        uksort($domains, fn($a, $b) => strlen($b) <=> strlen($a));
-        $bits = fn($s) => (int) (explode('/', $s)[1] ?? (str_contains($s, ':') ? 128 : 32));
-        uksort($networks, fn($a, $b) => $bits($b) <=> $bits($a));
-        foreach ($domains as $host => $tag) {
-            $rules[] = ['type' => 'field', 'domain' => ["domain:$host"], 'outboundTag' => $target($tag)];
+        foreach (['domain' => $domains, 'ip' => $networks] as $field => $groups) {
+            krsort($groups, SORT_NUMERIC);
+            foreach ($groups as $exits) {
+                foreach ($exits as $tag => $list) {
+                    $rules[] = ['type' => 'field', $field => $list, 'outboundTag' => $tag];
+                }
+            }
         }
-        foreach ($networks as $net => $tag) {
-            $rules[] = ['type' => 'field', 'ip' => [$net], 'outboundTag' => $target($tag)];
+        // A server card applies to all VLESS traffic reaching this server,
+        // including Happ. Explicit destinations have already taken priority.
+        $sets = $this->candidateRules ?? $this->serverRuleSets($pac['rulessetlist'] ?? [],
+            $pac['ruleSnapshots'] ?? $this->ruleCache());
+        foreach ($sets as $entry) {
+            $entry['outboundTag'] = $target($entry['outboundTag']);
+            $rules[] = $entry;
+        }
+        // Address rules override the application selected by the client.
+        $appTargets = $this->candidateAppTargets ?? $this->appTargets($pac['rulessetlist'] ?? []);
+        foreach ($this->bindAppProfiles($xr, $appTargets) as $tag => $names) {
+            $rules[] = ['type' => 'field', 'ruleTag' => "app-$tag", 'user' => $names,
+                'outboundTag' => $target($tag === 'server-direct' ? 'direct' : $tag)];
         }
         $users = [];
         foreach ($xr['inbounds'][0]['settings']['clients'] as $client) {
@@ -176,17 +196,28 @@ trait BotExits
         foreach ($users as $tag => $names) {
             $rules[] = ['type' => 'field', 'ruleTag' => "user-$tag", 'user' => $names, 'outboundTag' => $tag];
         }
-        if ($default !== 'direct') {
-            $rules[] = ['type' => 'field', 'network' => 'tcp,udp', 'outboundTag' => $target($default)];
+        $rules[] = ['type' => 'field', 'network' => 'tcp,udp', 'outboundTag' => $target($default)];
+        // Xray skips IP rules on lookup failure. Require an IP on every
+        // permitted exit, including direct, so an unchecked name cannot
+        // bypass private ranges, blocklists or a more specific subnet.
+        foreach ($rules as $index => $rule) {
+            if (!in_array($rule['outboundTag'], ['api', 'block'], true) && !isset($rule['ip'])) {
+                $rules[$index]['ip'] = ['0.0.0.0/0', '::/0'];
+            }
         }
-        // With a catch-all, IPIfNonMatch would never try subnet matches for a hostname.
-        $xr['routing']['domainStrategy'] = ($networks || $ips) ? 'IPOnDemand' : 'IPIfNonMatch';
+        $rules[] = ['type' => 'field', 'ruleTag' => 'dns-unresolved', 'network' => 'tcp,udp', 'outboundTag' => 'block'];
+        $xr['routing']['domainStrategy'] = 'IPOnDemand';
         $xr['routing']['rules'] = $rules;
         return $xr;
     }
 
     public function exitInUse(array $xr, string $tag): bool
     {
+        foreach ($this->getPacConf()['rulessetlist'] ?? [] as $card) {
+            if (is_array($card) && ($card['target'] ?? '') === $tag) {
+                return true;
+            }
+        }
         return ($xr['exitDefault'] ?? '') === $tag || in_array($tag, $xr['exitRules'] ?? [], true)
             || in_array($tag, array_column($xr['inbounds'][0]['settings']['clients'], 'serverExit'), true);
     }

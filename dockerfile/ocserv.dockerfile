@@ -12,9 +12,10 @@ COPY dockerfile/ocserv-redirect.patch /tmp/ocserv-redirect.patch
 # The headers (-dev) are for the build only: the image keeps the libraries
 # ocserv and occtl are linked against (found by scanelf; its list is split
 # into package names on purpose).
+# Keep the CVE-2026-151236 fix even on local builds without Trivy.
 # hadolint ignore=SC2046
 RUN apk upgrade --no-cache \
-    && apk add --no-cache openssh \
+    && apk add --no-cache openssh 'talloc>=2.6.0-r0' \
     iptables \
     && apk add --no-cache --virtual .build-deps \
     build-base \
@@ -48,7 +49,7 @@ RUN apk upgrade --no-cache \
     && meson setup build --prefix=/usr --buildtype=release \
     && ninja -C build \
     && ninja -C build install \
-    && echo "${ocserv_version}+botlight.1" > /etc/botlight-version \
+    && echo "${ocserv_version}+botlight.2" > /etc/botlight-version \
     && cd / \
     && rm -rf /tmp/ocserv-* \
     && apk add --no-cache --virtual .ocserv-run $(scanelf --needed --nobanner --format '%n#p' /usr/sbin/ocserv* /usr/bin/occtl /usr/bin/ocpasswd \

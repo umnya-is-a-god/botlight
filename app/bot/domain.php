@@ -78,9 +78,7 @@ trait BotDomain
             $domain = '';
         }
         if (!empty($domain)) {
-            $conf = $this->getPacConf();
-            $conf['domain'] = $domain;
-            $this->setPacConf($conf);
+            $conf = $this->patchPacConf(['domain' => $domain]);
             $this->chocdomain($domain);
             $this->setUpstreamDomainOcserv($domain);
             $this->cloakNginx();
@@ -124,9 +122,7 @@ trait BotDomain
     {
         @unlink('/certs/cert_private');
         @unlink('/certs/cert_public');
-        $conf = $this->getPacConf();
-        unset($conf['letsencrypt']);
-        $this->setPacConf($conf);
+        $this->patchPacConf(['letsencrypt' => null]);
         $this->adguardSync();
         $this->cloakNginx();
         if (!$notmenu) {
@@ -307,9 +303,7 @@ trait BotDomain
      */
     public function installCert(string $key, string $chain, string $type)
     {
-        $conf = $this->getPacConf();
-        $conf['letsencrypt'] = $type;
-        $this->setPacConf($conf);
+        $this->patchPacConf(['letsencrypt' => $type]);
         bot_write('/certs/cert_private', $key, 0600);
         bot_write('/certs/cert_public', $chain, 0644);
         $this->adguardSync();
@@ -385,9 +379,7 @@ trait BotDomain
     public function delDomain()
     {
         $this->deleteSSL(1);
-        $conf = $this->getPacConf();
-        unset($conf['domain']);
-        $this->setPacConf($conf);
+        $this->patchPacConf(['domain' => null]);
         $this->setUpstreamDomainOcserv('');
         $this->chocdomain('');
         $this->adguardSync();
@@ -412,18 +404,12 @@ trait BotDomain
 
     public function setLinkDomain($text)
     {
-        $c    = $this->getPacConf();
         $text = trim((string) $text);
         if ($text !== '' && !$this->validHost($text = (string) idn_to_ascii($text))) {
             $this->send($this->input['chat'], 'wrong domain');
             return $this->xray();
         }
-        if ($text === '') {
-            unset($c['linkdomain']);
-        } else {
-            $c['linkdomain'] = $text;
-        }
-        $this->setPacConf($c);
+        $this->patchPacConf(['linkdomain' => $text === '' ? null : $text]);
         $this->xray();
     }
 

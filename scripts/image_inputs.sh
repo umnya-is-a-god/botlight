@@ -23,6 +23,8 @@ inputs() {
             sha256sum scripts/release.sh
             case "$image" in
                 xr)
+                    digest golang:alpine
+                    sha256sum dockerfile/bittorrent/*
                     version=$(sed -n 's/^XRAY_VERSION=//p' .env | tr -d '\r')
                     case "$version" in v[0-9]*) pick="tag:$version" ;; *) pick=latest:v ;; esac
                     sh scripts/release.sh XTLS/Xray-core "$pick" Xray-linux-64.zip --metadata ;;

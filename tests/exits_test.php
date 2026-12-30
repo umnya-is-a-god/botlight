@@ -14,6 +14,7 @@ class ExitTestBot extends Bot
     public array $xr;
     public array $pacData = ['hashbot' => 'demo', 'transport' => 'Reality', 'domain' => 'vpn.example.org'];
     public array $buttons = [];
+    public string $message = '';
     public array $allowedClients = [];
     public array $adClients = [];
     public bool $dotOpen = false;
@@ -54,6 +55,7 @@ class ExitTestBot extends Bot
     public function request($method, $data, $json_header = 0)
     {
         if (isset($data['reply_markup'])) {
+            $this->message = $data['text'] ?? '';
             $this->buttons = json_decode($data['reply_markup'], true)['inline_keyboard'];
         }
         return ['ok' => true];
@@ -158,10 +160,23 @@ $click = function ($value) use ($b) {
     $b->input['callback'] = $value;
     $b->action();
 };
+$b->userXr(0);
+$noCertButtons = json_encode($b->buttons);
+check('no certificate keeps VLESS and hides all subscription entry points',
+    str_contains($b->message, "vless://$uid@") && str_contains($b->message, $b->i18n('subscription certificate required'))
+    && !str_contains($b->message, '/pac') && !str_contains($b->message, 'import://')
+    && !str_contains($noCertButtons, 'qrXray') && !str_contains($noCertButtons, 'web_app'));
+$b->message = '';
+$click("/qrXray $uid 2");
+check('stale QR button returns to the certificate hint', str_contains($b->message, $b->i18n('subscription certificate required')));
+$b->pacData['letsencrypt'] = 'letsencrypt';
 foreach (['Reality', 'Websocket', 'xhttp'] as $transport) {
     $b->pacData['transport'] = $transport;
     $b->userXr(0);
     $rows = array_map(fn($row) => array_column($row, 'callback_data'), $b->buttons);
+    check("$transport subscriptions and imports use only HTTPS",
+        !str_contains($b->message, 'http://') && !str_contains($b->message, $b->i18n('subscription certificate required'))
+        && substr_count($b->message, 'https://vpn.example.org/pacdemo') === ($transport === 'xhttp' ? 4 : 6));
     check("$transport pairs exit and user stats", $rows[0] === ["/ex u$uid", "/resetXrUser $uid"]);
     $links = $transport === 'xhttp' ? ["/newSubXr $uid"] : ["/qrXray $uid 2", "/newSubXr $uid"];
     check("$transport subscription buttons share a row", in_array($links, $rows, true)
@@ -170,12 +185,14 @@ foreach (['Reality', 'Websocket', 'xhttp'] as $transport) {
 $b->pacData['transport'] = 'Reality';
 $disabled = clone $b;
 $qr = $disabled->linkXray(0, 2);
+check('QR embeds HTTPS from the first request', str_starts_with($qr, 'sing-box://import-remote-profile/?url=https://vpn.example.org/pacdemo/'));
 $disabled->xr['inbounds'][0]['settings']['clients'][0]['off'] = $uid;
 $disabled->xr['inbounds'][0]['settings']['clients'][0]['id'] = $b->uuid();
 $disabled->userXr(0);
 check('disabled profile keeps its real links and QR without opening a disabled endpoint',
     str_starts_with($disabled->linkXray(0), "vless://$uid@") && $disabled->linkXray(0, 2) === $qr
     && !str_contains(json_encode($disabled->buttons), 'web_app'));
+unset($b->pacData['letsencrypt']);
 $b->xr['outbounds'][] = $b->parseExit('West_123-ABC', $url);
 $click("/ex u$uid node-West_123-ABC");
 check('mixed-case name can be selected for a user', ($b->xr['inbounds'][0]['settings']['clients'][0]['serverExit'] ?? '') === 'node-West_123-ABC'
@@ -279,6 +296,10 @@ $b->pacData['letsencrypt'] = 'letsencrypt';
 $b->xray();
 check('owner Mini App', in_array($panel . 'exits', array_column(array_column(array_merge(...$b->buttons), 'web_app'), 'url'), true));
 $blocks = clone $b;
+$blocks->pacData['blocklist'] = ['blocked.example.org' => true, '192.0.2.0/24' => true, 'off.org' => false];
+$blockRules = $blocks->xrayNormalize($blocks->xr)['routing']['rules'];
+check('block uses a domain suffix, not a substring, and keeps CIDR separate',
+    $blockRules[2]['domain'] === ['domain:blocked.example.org'] && $blockRules[3]['ip'] === ['192.0.2.0/24']);
 $blocks->pacData['blocklist'] = ['blocked.example.org' => true];
 $blocks->xrayUpdateRules();
 $changes = $blocks->changes;
@@ -379,8 +400,9 @@ $b->xrayUpdateRules();
 check('disabled entries stay out of Xray on restart', $b->xr == $merged && !str_contains(json_encode($b->xr['routing']), 'test.org'));
 $click('/routes');
 $counts = array_column(array_merge(...$b->buttons), 'text', 'callback_data');
-check('one selector, one destination list', array_keys($counts) === ['/ex global', '/exRules', '/xtlsblock', '/xtlsrulesset', '/happRouting', '/xray']
-    && $counts['/ex global'] === 'Default exit · vpn.example.org');
+check('one selector, one destination list', array_keys($counts) === [
+    '/ex global', '/exRules', '/xtlsblock', '/torrents on', '/xtlsrulesset', '/ruleUpdate', '/happRouting', '/xray',
+] && $counts['/ex global'] === 'Default exit · vpn.example.org' && $counts['/ruleUpdate'] === 'Rule auto-update · 5 min');
 check('routes totals include disabled', str_ends_with($counts['/exRules'], ' · 5') && str_ends_with($counts['/xtlsblock'], ' · 1')
     && $counts['/xtlsrulesset'] === 'Ruleset · 0');
 $click('/xtlswarp');
@@ -414,6 +436,7 @@ foreach (['si', 'cl'] as $type) {
     $config = $profile($type);
     if ($type === 'si') {
         $providers = array_column($config['route']['rule_set'], 'url', 'tag');
+        $intervals = array_column($config['route']['rule_set'], 'update_interval', 'tag');
         $labels = [];
         foreach ($config['route']['rules'] as $r) {
             if (($r['outbound'] ?? '') === 'proxy') {
@@ -423,10 +446,12 @@ foreach (['si', 'cl'] as $type) {
         check('sing-box distinct labels retain VLESS', $labels === array_map(fn($name) => [$name], array_keys($expected)));
     } else {
         $providers = array_map(fn($p) => $p['url'] ?? '', $config['rule-providers']);
+        $intervals = array_map(fn($p) => $p['interval'] ?? null, $config['rule-providers']);
         check('mihomo honours template order and original action',
             array_slice($config['rules'], 3, -1) === array_map(fn($name) => "RULE-SET, $name, PROXY", array_keys($expected)));
     }
     foreach ($expected as $name => $items) {
+        check("$type $name inherits PAC interval", $intervals[$name] === ($type === 'si' ? '5m' : 300));
         check("$type $name refresh", $loadSet($providers[$name]) === [$name => $items]);
     }
     $b->xr['exitRules']['added.example'] = 'node-West_123-ABC';
@@ -534,10 +559,22 @@ $b->xrayUpdateRules();
 $active = $b->xr;
 $rules = $active['routing']['rules'];
 check('blocks, domains, subnets, personal, default', array_column($rules, 'outboundTag')
-    === ['api','block','block','warp','node-de','direct','node-de','node-nl','node-de']);
+    === ['api','block','block','warp','node-de','direct','node-de','node-nl','node-de','block']);
 check('specific first', $rules[3]['domain'] === ['domain:news.example.org'] && $rules[5]['ip'] === ['192.0.2.9']);
 check('personal by Xray user', $rules[7]['user'] === ['alpha'] && $rules[8]['network'] === 'tcp,udp');
 check('no bypass through IPIfNonMatch', $active['routing']['domainStrategy'] === 'IPOnDemand');
+check('permitted exits require an IP and missing DNS ends in a block',
+    !array_filter($rules, fn($r) => !in_array($r['outboundTag'], ['api', 'block'], true) && empty($r['ip']))
+    && end($rules)['ruleTag'] === 'dns-unresolved');
+$bulk = $active;
+for ($n = 0; $n < 6000; $n++) {
+    $bulk['exitRules']["item$n.example.org"] = $n % 2 ? 'warp' : 'node-de';
+}
+$grouped = $b->xrayNormalize($bulk)['routing']['rules'];
+check('batch equal-depth domains by exit without shadowing a parent',
+    count($grouped) === count($rules) + 1 && count($grouped[3]['domain']) === 3001
+    && count($grouped[4]['domain']) === 3000 && $grouped[5]['domain'] === ['domain:example.org']);
+unset($bulk, $grouped);
 check('used nodes protected', $b->exitInUse($active, 'node-de') && $b->exitInUse($active, 'node-nl'));
 check('rebuild is idempotent', $b->xrayNormalize($active) == $active);
 $before = $b->changes;
@@ -552,7 +589,7 @@ check('short callbacks', max(array_map(fn($row) => strlen($row[0]['callback_data
 $backup = $b->withoutExitNodes($active);
 $missing = $b->xrayNormalize($backup);
 check('missing exits block', array_column($missing['routing']['rules'], 'outboundTag')
-    === ['api','block','block','warp','block','direct','block','block','block']);
+    === ['api','block','block','warp','block','direct','block','block','block','block']);
 $backup['outbounds'] = array_values($b->exitNodes($active));
 check('same-server restore reuses local nodes', $b->xrayNormalize($backup) == $active);
 $b->xr['inbounds'][0]['settings']['clients'][0]['email'] = 'renamed';

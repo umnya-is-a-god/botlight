@@ -5,6 +5,10 @@ networks:
   xray:
     internal: true
 services:
+  ad:
+    # Only AdGuard knows this name. No external DNS or Internet is needed.
+    extra_hosts:
+      - "xr-dns-check.example.org=192.0.2.53"
   ng:
     ports: !reset []
   up:

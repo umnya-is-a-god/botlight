@@ -10,6 +10,11 @@ require_once __DIR__ . '/bot/exit_import.php';
 require_once __DIR__ . '/bot/xray.php';
 require_once __DIR__ . '/bot/subscriptions.php';
 require_once __DIR__ . '/bot/lists.php';
+require_once __DIR__ . '/bot/rulesets.php';
+require_once __DIR__ . '/bot/app_routes.php';
+require_once __DIR__ . '/bot/torrents.php';
+require_once __DIR__ . '/bot/ruleset_menu.php';
+require_once __DIR__ . '/bot/happ.php';
 require_once __DIR__ . '/bot/adguard.php';
 require_once __DIR__ . '/bot/openconnect.php';
 require_once __DIR__ . '/bot/warp.php';
@@ -33,6 +38,11 @@ class Bot
         BotXray,
         BotSubscription,
         BotLists,
+        BotRuleSets,
+        BotAppRoutes,
+        BotTorrents,
+        BotRuleSetMenu,
+        BotHapp,
         BotAdguard,
         BotOpenconnect,
         BotWarp,
@@ -52,7 +62,7 @@ class Bot
     // Xray's config test: its messages (on stdout) only when it fails
     // tested as a copy named *.json: Xray 26.10.29+ refuses other file
     // extensions, even with -format json
-    const XRAY_TEST = 'umask 077; f=/tmp/xray-test-$$.json; cp %s "$f" || exit 1; o=$(xray run -test -config "$f" 2>&1); r=$?; rm -f "$f"; [ $r -eq 0 ] || printf "%%s" "$o" | tail -n 20 >&2; [ $r -eq 0 ]';
+    const XRAY_TEST = 'umask 077; f=/tmp/xray-test-$$.json; cp %s "$f" || exit 1; o=$(sh /scripts/xray_service.sh validate "$f" 2>&1); r=$?; rm -f "$f"; [ $r -eq 0 ] || printf "%%s" "$o" | tail -n 20 >&2; [ $r -eq 0 ]';
 
     public $input;
     public $adguard;
@@ -71,7 +81,6 @@ class Bot
     public $i18n;
     public $language;
     public $selfupdate;
-    public $last;
     public $dontshowcron;
     public $input_raw;
     public $time;
@@ -266,8 +275,11 @@ class Bot
             case preg_match('~^/mirror$~', $this->input['message'], $m):
                 $this->menu('mirror');
                 break;
-            case preg_match('~^/happRouting$~', $this->input['callback'], $m):
-                $this->happRouting();
+            case preg_match('~^/rs ([a-z]+) ([0-9a-f]{10})(?: ([a-zA-Z0-9_-]+))?$~D', $this->input['callback'], $m):
+                $this->ruleButton($m[1], $m[2], $m[3] ?? '');
+                break;
+            case preg_match('~^/happRouting(?: (auto|manual|off|edit))?$~D', $this->input['callback'], $m):
+                $this->happRouting($m[1] ?? '');
                 break;
             case preg_match('~^/mainOutbound$~', $this->input['callback'], $m):
                 $this->mainOutbound();
@@ -580,6 +592,9 @@ class Bot
             case preg_match('~^/xray(?: (\d+))?$~', $this->input['callback'], $m):
                 $this->xray(($m[1] ?? null) ?: 0);
                 break;
+            case preg_match('~^/torrents (on|off)$~D', $this->input['callback'], $m):
+                $this->setTorrentFilter($m[1] === 'on');
+                break;
             case preg_match('~^/xtlsblock(?: (\d+))?$~', $this->input['callback'], $m):
                 $this->xtlsblock(($m[1] ?? null) ?: 0);
                 break;
@@ -597,6 +612,9 @@ class Bot
                 break;
             case preg_match('~^/(?:routes|xtlswarp)(?: \d+)?$~', $this->input['callback']):
                 $this->routes();
+                break;
+            case preg_match('~^/ruleUpdate(?: ([1-9][0-9]?))?$~D', $this->input['callback'], $m):
+                $this->ruleUpdateMenu((int) ($m[1] ?? 0));
                 break;
             case preg_match('~^/xtlsrulesset(?: (\d+))?$~', $this->input['callback'], $m):
                 $this->xtlsrulesset(($m[1] ?? null) ?: 0);
@@ -667,8 +685,7 @@ class Bot
         // the log cleaning schedule of earlier versions: logs rotate now
         if (array_key_exists('autocleanlogs', $pac) || array_key_exists('last_clean_logs_time', $pac) || array_key_exists('adgbrowser', $pac)) {
             // also the "third party browser" switch: the cookie is always checked
-            unset($pac['autocleanlogs'], $pac['last_clean_logs_time'], $pac['adgbrowser']);
-            $this->setPacConf($pac);
+            $pac = $this->patchPacConf(['autocleanlogs' => null, 'last_clean_logs_time' => null, 'adgbrowser' => null]);
         }
         if (isset($pac['singtemplates']) || isset($pac['clashtemplates']) || array_intersect_key($pac, array_flip(['adpswd', 'ocserv', 'dnsttPassword', 'warp', 'backup_password'])) || isset($pac['reality']['privateKey'])) {
             // templates and secrets of earlier versions, kept in the settings
@@ -785,6 +802,8 @@ class Bot
                 'checkImages',
                 'checkSingBoxSeries',
                 'checkWarpStatus',
+                'refreshRuleSets',
+                'refreshTorrentTrackers',
                 'updateMetricsWidget',
             ] as $step) {
                 try {
@@ -915,21 +934,13 @@ class Bot
 
     public function getBytes($bytes)
     {
-        $t = [
-            'B',
-            'KB',
-            'MB',
-            'GB',
-            'TB',
-        ];
-        foreach ($t as $k => $v) {
-            if ($k == 0) {
-                continue;
-            }
-            if ($bytes / (1024 ** $k) < 1) {
-                return round($bytes / (1024 ** ($k - 1)), 2) . " {$t[$k - 1]}";
-            }
+        $units = ['B', 'KB', 'MB', 'GB', 'TB', 'PB', 'EB'];
+        $i = 0;
+        while ($bytes >= 1024 && $i < count($units) - 1) {
+            $bytes /= 1024;
+            $i++;
         }
+        return round($bytes, 2) . ' ' . $units[$i];
     }
 
     /**

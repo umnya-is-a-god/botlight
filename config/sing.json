@@ -93,7 +93,7 @@
                 "createruleset": [
                     {
                         "name": "block",
-                        "interval": "30s",
+                        "interval": "5m",
                         "rules": [
                             {
                                 "domain_suffix": "~block~"
@@ -112,7 +112,7 @@
                 "createruleset": [
                     {
                         "name": "pac",
-                        "interval": "30s",
+                        "interval": "5m",
                         "rules": [
                             {
                                 "domain_suffix": "~pac~"

@@ -30,7 +30,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: shellcheck
-        run: shellcheck scripts/*.sh mirror/*.sh tests/*.sh
+        run: shellcheck scripts/*.sh mirror/*.sh tests/*.sh dockerfile/bittorrent/*.sh
 
   tests:
     runs-on: ubuntu-24.04
@@ -47,10 +47,13 @@ jobs:
         run: |
           sudo mkdir /data && sudo chown "$(id -u)" /data
           php tests/bot_features_test.php
+          php tests/accounting_test.php
           php tests/monitor_test.php
           php tests/mirror_test.php
           php tests/warp_status_test.php
           php tests/exits_test.php
+          php tests/rulesets_test.php
+          php tests/torrents_test.php
           php tests/restore_test.php
           bash tests/image_versions_test.sh
           bash tests/image_inputs_test.sh
@@ -139,8 +142,13 @@ jobs:
             test "$(wget -qO- -T 5 http://ng/.well-known/acme-challenge/check)" = ready
           '
           docker compose up -d --quiet-pull --no-build --wait --wait-timeout 120 service oc
+          docker compose exec -T xr sh -ec '
+            test "$(awk "/^nameserver / {print \$2}" /etc/resolv.conf)" = 10.10.0.5
+            nslookup -type=A xr-dns-check.example.org | grep -F 192.0.2.53
+          '
           docker compose exec -T ng nginx -t -q -c /etc/nginx/bot/nginx.conf
           docker compose exec -T up nginx -t -q -c /etc/nginx/bot/upstream.conf
+          docker compose exec -T php python3 -IB - < tests/ruleset_source_test.py
           if ! docker compose exec -T php php < tests/vpn_start_test.php; then
             docker compose logs --tail 20 oc xr
             sudo tail -n 25 logs/php_error || true

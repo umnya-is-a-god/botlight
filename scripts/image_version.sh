@@ -13,7 +13,7 @@ case "$1" in
         echo "$version"
         exit 0
         ;;
-    xr) probe='xray version' ;;
+    xr) probe='xray version && if test -x /usr/bin/xray-bt; then echo botlight-bt; fi' ;;
     oc) probe='cat /etc/botlight-version 2>/dev/null || ocserv --version' ;;
     wg|dnstt) probe='cat /etc/botlight-version' ;;
     *) exit 2 ;;
@@ -28,6 +28,9 @@ case "$1" in
         dns=$(grep -i 'dnslookup' <<< "$out" | grep -Eo '[0-9]+(\.[0-9]+){2,}' | head -1)
         version="${php:?}+sing-${sing:?}+dns-${dns:?}"
         ;;
+    xr)
+        version=$(head -1 <<< "$out" | grep -Eo '[0-9]+(\.[0-9]+){1,}' | head -1)
+        if grep -qx botlight-bt <<< "$out"; then version+=+bt.1; fi ;;
     oc) version=$(head -1 <<< "$out" | grep -Eo '[0-9]+(\.[0-9]+){1,}(\+botlight\.[0-9]+)?' | head -1) ;;
     wg|dnstt) version=$out ;;
     *) version=$(head -1 <<< "$out" | grep -Eo '[0-9]+(\.[0-9]+){1,}' | head -1) ;;

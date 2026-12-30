@@ -385,6 +385,8 @@ services:
             - ./scripts:/scripts:ro
             - ./sshpub:/ssh:ro
             - ./sshhost/xr:/etc/ssh/pinned:ro
+            # Bypass Docker's host-backed resolver for all Xray lookups.
+            - ./system/xray-resolv.conf:/etc/resolv.conf:ro
             - ./data/xray:/xray:ro
             - ./logs:/logs
         hostname: xray
@@ -393,6 +395,8 @@ services:
         depends_on:
             php:
                 condition: service_healthy
+            ad:
+                condition: service_started
         env_file:
             - path: ./.env
               required: true # default

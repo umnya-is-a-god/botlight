@@ -100,19 +100,13 @@ trait BotOpenconnect
 
     public function chOcSubdomain($domain)
     {
-        $pac = $this->getPacConf();
         // a DNS label: it goes into the nginx SNI map, ocserv.conf and the certificate
         $domain = strtolower(trim((string) $domain));
         if ($domain !== '-1' && !preg_match('~^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$~D', $domain)) {
             $this->send($this->input['chat'], 'wrong subdomain: a-z, 0-9, -');
             return $this->menu('oc');
         }
-        if ($domain === '-1') {
-            unset($pac["oc_domain"]);
-        } else {
-            $pac["oc_domain"] = $domain;
-        }
-        $this->setPacConf($pac);
+        $pac = $this->patchPacConf(['oc_domain' => $domain === '-1' ? null : $domain]);
         // addDomain() applies the saved label once a base domain exists.
         if (empty($pac['domain'])) {
             return $this->menu('oc');
@@ -420,14 +414,27 @@ trait BotOpenconnect
         }
         $this->time_oc_traffic = time();
 
+        bot_lock($this->ocTrafficFile(), fn() => $this->sampleOcTraffic());
+    }
+
+    // The sample, final files and a possible reset are serialized with cron.
+    private function sampleOcTraffic(): bool
+    {
         // the open sessions: occtl and the counters of their tun devices
-        $r    = $this->sshRun('occtl --json show users 2> /dev/null; echo __dev; for d in /sys/class/net/vpns*; do [ -d "$d" ] && echo "${d##*/} $(cat "$d/statistics/rx_bytes") $(cat "$d/statistics/tx_bytes")"; done; true', 'oc');
+        $r = $this->sshRun(<<<'SH'
+            occtl --json show users 2>/dev/null || exit 1
+            printf '\n__dev\n'
+            for d in /sys/class/net/vpns*; do
+                [ -d "$d" ] || continue
+                echo "${d##*/} $(cat "$d/statistics/rx_bytes") $(cat "$d/statistics/tx_bytes")"
+            done
+            SH, 'oc');
         $list = null;
         $devs = [];
-        if ($r['rc'] === 0 && str_contains($r['out'], '__dev')) {
-            [$json, $dev] = explode('__dev', $r['out'], 2);
+        if ($r['rc'] === 0 && str_contains($r['out'], "\n__dev\n")) {
+            [$json, $dev] = explode("\n__dev\n", $r['out'], 2);
             // no JSON (occtl does not reach ocserv): the sessions are left as they were
-            $list = trim($json) === '' ? null : json_decode($json, true);
+            $list = str_starts_with(ltrim($json), '[') ? json_decode($json, true) : null;
             foreach (explode("\n", $dev) as $l) {
                 if (preg_match('~^(\S+) (\d+) (\d+)$~', trim($l), $m)) {
                     // rx: what the client sent (ocserv writes it to the device)
@@ -438,59 +445,97 @@ trait BotOpenconnect
         $dir   = BOT_DATA . '/octraffic';
         $files = array_filter(glob("$dir/*-*") ?: [], fn ($f) => !str_ends_with($f, '.tmp'));
         $users = $this->getClientsOc();
-        $this->updateOcTraffic(function ($s) use ($files, $list, $devs, $users) {
+        if ($this->ocDisabled() || !$users) {
+            $list = [];
+        }
+        $complete = is_array($list) && array_is_list($list);
+        foreach ($complete ? $list : [] as $row) {
+            if (!isset($row['ID'], $row['Username'], $devs[$row['Device'] ?? ''])) {
+                $complete = false;
+                break;
+            }
+        }
+        if (!$complete) {
+            $list = null; // A partial sample cannot establish a reset boundary.
+        }
+        $processed = [];
+        $this->updateOcTraffic(function ($s) use ($files, $list, $devs, $users, &$processed) {
             $add = function ($user, $in, $out) use (&$s) {
                 $s['users'][$user]['in']  = (int) ($s['users'][$user]['in'] ?? 0) + max(0, (int) $in);
                 $s['users'][$user]['out'] = (int) ($s['users'][$user]['out'] ?? 0) + max(0, (int) $out);
+            };
+            // Keep the last reading per (PID, login) for late disconnects.
+            // Older versions indexed these records only by PID.
+            foreach ($s['folded'] as $id => $t) {
+                if (!str_contains((string) $id, ':')) {
+                    $s['folded'][$id . ':' . ($t['login'] ?? $t['user'])] = $t;
+                    unset($s['folded'][$id]);
+                }
+            }
+            $retire = function ($id, $t) use (&$s, $add) {
+                $add($t['user'], $t['in'] - $t['base_in'], $t['out'] - $t['base_out']);
+                unset($t['base_in'], $t['base_out']);
+                $s['folded'][$id . ':' . ($t['login'] ?? $t['user'])] = $t + ['time' => time()];
             };
             $done = [];
             foreach ($files as $f) {
                 $id = substr(basename($f), strpos(basename($f), '-') + 1);
                 $l  = explode("\n", (string) @file_get_contents($f));
-                if (count($l) < 3) {
+                if (count($l) < 3 || !preg_match('/^[0-9]+$/D', $l[1]) || !preg_match('/^[0-9]+$/D', $l[2])) {
                     continue;
                 }
-                // the base and the name (renamed meanwhile) from the session as seen
-                $b    = $s['seen'][$id] ?? $s['folded'][$id] ?? null;
-                $user = (string) ($b['user'] ?? trim($l[0]));
+                $processed[] = $f;
+                $login = trim($l[0]);
+                $key = "$id:$login";
+                $b = $s['seen'][$id] ?? null;
+                if ($b !== null && ($b['login'] ?? $b['user']) === $login) {
+                    unset($s['seen'][$id]);
+                } else {
+                    $b = $s['folded'][$key] ?? null;
+                }
+                $user = (string) ($b['user'] ?? $login);
                 $add($user, (int) $l[1] - (int) ($b['base_in'] ?? $b['in'] ?? 0), (int) $l[2] - (int) ($b['base_out'] ?? $b['out'] ?? 0));
-                unset($s['seen'][$id], $s['folded'][$id]);
-                $done[$id] = true;
+                unset($s['folded'][$key]);
+                $done[$key] = true;
             }
             if (is_array($list)) {
                 $now = [];
                 foreach ($list as $u) {
                     $id  = (string) ($u['ID'] ?? '');
                     $dev = (string) ($u['Device'] ?? '');
-                    if ($id === '' || isset($done[$id]) || !isset($devs[$dev])) {
+                    $login = (string) $u['Username'];
+                    $started = (int) ($u['raw_connected_at'] ?? 0);
+                    $key = "$id:$login";
+                    if (isset($done[$key])) {
                         continue;
                     }
                     [$in, $out] = $devs[$dev];
-                    $old = $s['seen'][$id] ?? null;
-                    if ($old !== null && $in < (int) $old['in']) {
-                        // another session on this id: the old one ends here
-                        $add($old['user'], $old['in'] - $old['base_in'], $old['out'] - $old['base_out']);
+                    $live = isset($s['seen'][$id]);
+                    $old = $s['seen'][$id] ?? $s['folded'][$key] ?? null;
+                    unset($s['folded'][$key]);
+                    if ($old !== null && (($old['login'] ?? $old['user']) !== $login
+                        || ($started && !empty($old['started']) && $old['started'] !== $started)
+                        || $in < $old['in'] || $out < $old['out'])) {
+                        if ($live) {
+                            $retire($id, $old);
+                            unset($s['folded'][$key]);
+                        }
                         $old = null;
                     }
-                    if ($old === null && isset($s['folded'][$id])) {
-                        // back after a look without occtl: counted up to there
-                        $f   = $s['folded'][$id];
-                        $old = ['user' => $f['user'], 'base_in' => $f['in'], 'base_out' => $f['out']];
-                        unset($s['folded'][$id]);
-                    }
                     $now[$id] = [
-                        'user'     => (string) ($old['user'] ?? $u['Username'] ?? ''),
+                        'user'     => (string) ($old['user'] ?? $login),
+                        'login'    => $login,
+                        'started'  => $started,
                         'in'       => $in,
                         'out'      => $out,
-                        'base_in'  => (int) ($old['base_in'] ?? 0),
-                        'base_out' => (int) ($old['base_out'] ?? 0),
+                        'base_in'  => (int) ($old['base_in'] ?? $old['in'] ?? 0),
+                        'base_out' => (int) ($old['base_out'] ?? $old['out'] ?? 0),
                     ];
                 }
                 // gone without a final count (yet): counted as last seen
                 foreach ($s['seen'] as $id => $t) {
                     if (!isset($now[$id])) {
-                        $add($t['user'], $t['in'] - $t['base_in'], $t['out'] - $t['base_out']);
-                        $s['folded'][$id] = ['user' => $t['user'], 'in' => $t['in'], 'out' => $t['out'], 'time' => time()];
+                        $retire($id, $t);
                     }
                 }
                 $s['seen'] = $now;
@@ -501,9 +546,10 @@ trait BotOpenconnect
             $s['users'] = array_intersect_key($s['users'], array_flip($users));
             return $s;
         });
-        foreach ($files as $f) {
+        foreach ($processed as $f) {
             @unlink($f);
         }
+        return $complete && count($processed) === count($files);
     }
 
     // the traffic of a renamed user goes with the name
@@ -517,6 +563,7 @@ trait BotOpenconnect
             foreach (['seen', 'folded'] as $k) {
                 foreach ($s[$k] as $id => $t) {
                     if (($t['user'] ?? '') === $old) {
+                        $s[$k][$id]['login'] ??= $old;
                         $s[$k][$id]['user'] = $new;
                     }
                 }
@@ -532,23 +579,31 @@ trait BotOpenconnect
         if ($id !== null && $name === null) {
             return $this->menu('oc');
         }
-        $this->updateOcTraffic(function ($s) use ($name) {
-            foreach ($s['users'] as $u => $t) {
-                if ($name === null || (string) $u === $name) {
-                    unset($s['users'][$u]);
-                }
+        $ok = bot_lock($this->ocTrafficFile(), function () use ($name) {
+            if (!$this->sampleOcTraffic()) {
+                return false;
             }
-            // open sessions: from their current counters on
-            foreach ($s['seen'] as $sid => $t) {
-                if ($name === null || $t['user'] === $name) {
-                    $s['seen'][$sid]['base_in']  = $t['in'];
-                    $s['seen'][$sid]['base_out'] = $t['out'];
+            $this->updateOcTraffic(function ($s) use ($name) {
+                if ($name === null) {
+                    $s['users'] = [];
+                } else {
+                    unset($s['users'][$name]);
                 }
-            }
-            return $s;
+                foreach ($s['seen'] as $sid => $t) {
+                    if ($name === null || $t['user'] === $name) {
+                        $s['seen'][$sid]['base_in']  = $t['in'];
+                        $s['seen'][$sid]['base_out'] = $t['out'];
+                    }
+                }
+                return $s;
+            });
+            return true;
         });
         if ($nomenu) {
-            return;
+            return $ok;
+        }
+        if (!$ok) {
+            $this->answer($this->input['callback_id'], $this->i18n('oc reset failed'), true);
         }
         return $name !== null ? $this->ocUser($id) : $this->menu('oc');
     }

@@ -27,9 +27,9 @@ trait BotLogs
                             $text .= "\n" . count($v) . " $k";
                         }
                         if (!empty($pac['autodeny'])) {
-                            $this->denyIp(array_keys($r));
-                            $ban = count(array_keys($r));
-                            foreach (array_keys($r) as $v) {
+                            $addresses = $this->moveAddresses(array_keys($r), 'deny', true);
+                            $ban = count($addresses);
+                            foreach ($addresses as $v) {
                                 $ips[] = [[
                                     'text'          => $v,
                                     'callback_data' => "/searchLogs $v",
@@ -57,17 +57,17 @@ trait BotLogs
 
     public function switchBanIp()
     {
-        $c = $this->getPacConf();
-        $c['autodeny'] = !empty($c['autodeny']) ? 0 : 1;
-        $this->setPacConf($c);
+        $this->changeLogSettings(function (&$pac) {
+            $pac['autodeny'] = !empty($pac['autodeny']) ? 0 : 1;
+        }, false);
         $this->ipMenu();
     }
 
     public function switchSilence()
     {
-        $c = $this->getPacConf();
-        $c['silence'] = ((($c['silence'] ?? null) ?: 0) + 1) % 3;
-        $this->setPacConf($c);
+        $this->changeLogSettings(function (&$pac) {
+            $pac['silence'] = (($pac['silence'] ?? 0) + 1) % 3;
+        }, false);
         $this->ipMenu();
     }
 
@@ -265,18 +265,8 @@ trait BotLogs
             return $this->logTask('analysis', (string) $page);
         }
         $pac = $this->getPacConf();
-        $ip  = [];
-        foreach ((array) ($cache['ip'] ?? []) as $k => $n) {
-            // blocked or ignored since the scan: no longer in the list
-            foreach (array_merge(($pac['white'] ?? null) ?: [], ($pac['deny'] ?? null) ?: []) as $v) {
-                $v = (string) $v;
-                if ($v === $k || (str_contains($v, '/') && filter_var($k, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)
-                    && filter_var(explode('/', $v)[0], FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) && $this->ipInRange($k, $v))) {
-                    continue 2;
-                }
-            }
-            $ip[$k] = $n;
-        }
+        $ip = (array) ($cache['ip'] ?? []);
+        $ip = array_intersect_key($ip, array_flip($this->unlistedIps(array_keys($ip), $pac)));
         if (!empty($ip)) {
             foreach ($ip as $k => $v) {
                 $data[] = [
@@ -577,10 +567,9 @@ trait BotLogs
 
     public function cleanDeny($white = 0)
     {
-        $pac = $this->getPacConf();
-        unset($pac[$white ? 'white' : 'deny']);
-        $this->setPacConf($pac);
-        $this->syncDeny();
+        $this->changeLogSettings(function (&$pac) use ($white) {
+            $pac[$white ? 'white' : 'deny'] = [];
+        });
         $this->ipMenu();
     }
 
@@ -607,61 +596,74 @@ trait BotLogs
         return in_array($fun, ['d', 'denyList'], true) ? "/denyList $page " . ($white ? 1 : 0) : "/analysisIp $page";
     }
 
-    public function denyIp($ip, $fun = false, $page = 0, $white = 0)
+    // Keep both lists and the nginx includes in the same commit order.
+    private function changeLogSettings(callable $change, bool $sync = true): void
     {
-        if (!is_array($ip) && !$this->validIpOrCidr($ip)) {
-            return $this->answer($this->input['callback_id'], 'wrong IP', true);
-        }
-        $pac = $this->getPacConf();
-        if (is_array($ip)) {
-            foreach ($ip as $v) {
-                $pac['deny'][] = $v;
-                if (($t = array_search($v, ($pac['white'] ?? null) ?: [])) !== false) {
-                    unset($pac['white'][$t]);
+        bot_lock($this->pac, function () use ($change, $sync) {
+            $pac = $before = $this->getPacConf();
+            $change($pac);
+            if ($pac !== $before) {
+                $this->setPacConf($pac);
+                if ($sync) {
+                    $this->syncDeny();
                 }
             }
-        } else {
-            $pac['deny'][] = $ip;
-            if (($t = array_search($ip, ($pac['white'] ?? null) ?: [])) !== false) {
-                unset($pac['white'][$t]);
+        });
+    }
+
+    // The scan reads IPv4 addresses. Recheck both exact entries and
+    // ranges that may have changed since that snapshot was collected.
+    private function unlistedIps(array $addresses, array $pac): array
+    {
+        $known = array_merge($pac['white'] ?? [], $pac['deny'] ?? [], [$pac['bridge'] ?? '']);
+        $addresses = array_diff($addresses, $known);
+        foreach ($known as $range) {
+            if (str_contains($range, '/') && !str_contains($range, ':') && $this->validIpOrCidr($range)) {
+                $addresses = array_filter($addresses, fn($ip) => str_contains($ip, ':') || !$this->ipInRange($ip, $range));
             }
         }
-        $this->setPacConf($pac);
-        // the message with the button; the cron's autoblock has none
-        if (empty($fun) && !empty($this->input['message_id'])) {
-            $this->delete($this->input['from'], $this->input['message_id']);
-        }
-        $this->syncDeny();
-        if (!empty($fun)) {
-            $this->ipBack($fun, $page, $white);
-        }
+        return $addresses;
+    }
+
+    private function moveAddresses(array $addresses, string $list, bool $automatic = false): array
+    {
+        $moved = [];
+        $this->changeLogSettings(function (&$pac) use ($addresses, $list, $automatic, &$moved) {
+            $other = $list === 'deny' ? 'white' : 'deny';
+            $addresses = array_filter($addresses, [$this, 'validIpOrCidr']);
+            if ($automatic) {
+                // A manual exemption or disabled autoblock may be newer than the scan.
+                if (empty($pac['autodeny']) || empty($pac['autoscan'])) {
+                    return;
+                }
+                $addresses = $this->unlistedIps($addresses, $pac);
+            }
+            $moved = array_values(array_unique($addresses));
+            $pac[$list] = array_values(array_unique(array_merge($pac[$list] ?? [], $moved)));
+            $pac[$other] = array_values(array_diff($pac[$other] ?? [], $moved));
+        });
+        return $moved;
+    }
+
+    public function denyIp($ip, $fun = false, $page = 0, $white = 0)
+    {
+        $this->moveIp($ip, 'deny', $fun, $page, $white);
     }
 
     public function whiteIp($ip, $fun = false, $page = 0, $white = 0)
     {
+        $this->moveIp($ip, 'white', $fun, $page, $white);
+    }
+
+    private function moveIp($ip, string $list, $fun, $page, $white)
+    {
         if (!is_array($ip) && !$this->validIpOrCidr($ip)) {
             return $this->answer($this->input['callback_id'], 'wrong IP', true);
         }
-        $pac = $this->getPacConf();
-        if (is_array($ip)) {
-            foreach ($ip as $v) {
-                $pac['white'][] = $v;
-                if (($t = array_search($v, ($pac['deny'] ?? null) ?: [])) !== false) {
-                    unset($pac['deny'][$t]);
-                }
-            }
-        } else {
-            $pac['white'][] = $ip;
-            if (($t = array_search($ip, ($pac['deny'] ?? null) ?: [])) !== false) {
-                unset($pac['deny'][$t]);
-            }
-        }
-        $this->setPacConf($pac);
-        // the message with the button; the cron's autoblock has none
+        $this->moveAddresses((array) $ip, $list);
         if (empty($fun) && !empty($this->input['message_id'])) {
             $this->delete($this->input['from'], $this->input['message_id']);
         }
-        $this->syncDeny();
         if (!empty($fun)) {
             $this->ipBack($fun, $page, $white);
         }
@@ -669,15 +671,10 @@ trait BotLogs
 
     public function allowIp($ip, $page, $white = 0)
     {
-        $pac  = $this->getPacConf();
-        $list = $white ? 'white' : 'deny';
-        // only this address: array_search gives false for one removed meanwhile
-        if (($k = array_search($ip, $pac[$list] ?? [], true)) !== false) {
-            unset($pac[$list][$k]);
-            $pac[$list] = array_values($pac[$list]);
-            $this->setPacConf($pac);
-            $this->syncDeny();
-        }
+        $this->changeLogSettings(function (&$pac) use ($white, $ip) {
+            $list = $white ? 'white' : 'deny';
+            $pac[$list] = array_values(array_diff($pac[$list] ?? [], [$ip]));
+        });
         $this->denyList($page, $white);
     }
 
@@ -761,6 +758,11 @@ trait BotLogs
 
     public function syncDeny()
     {
+        bot_lock($this->pac, fn() => $this->applyDeny());
+    }
+
+    private function applyDeny(): void
+    {
         $pac = $this->getPacConf();
         $pac['white'] = array_values(array_filter(($pac['white'] ?? null) ?: [], [$this, 'validIpOrCidr']));
         $pac['deny']  = array_values(array_filter(($pac['deny'] ?? null) ?: [], [$this, 'validIpOrCidr']));
@@ -812,19 +814,19 @@ trait BotLogs
 
     public function setAutoScanTimeout($time)
     {
-        $pac = $this->getPacConf();
-        $t   = empty($time) ? 0 : strtotime($time, 0);
-        if (empty($time)) {
-            unset($pac['autoscan_timeout']);
-            unset($pac['autoscan']);
-        } elseif ($t >= 300) {
-            // five minutes at least: each scan reads the whole access logs
-            $pac['autoscan_timeout'] = $t;
-            $pac['autoscan'] = 1;
-        } else {
+        $t = empty($time) ? 0 : strtotime($time, 0);
+        if (!empty($time) && $t < 300) {
             $this->send($this->input['from'], htmlspecialchars($time) . ' - wrong format, 5 minutes at least', $this->input['message_id']);
+        } else {
+            $this->changeLogSettings(function (&$pac) use ($t) {
+                if ($t) {
+                    $pac['autoscan_timeout'] = $t;
+                    $pac['autoscan'] = 1;
+                } else {
+                    unset($pac['autoscan_timeout'], $pac['autoscan']);
+                }
+            }, false);
         }
-        $this->setPacConf($pac);
         $this->ipMenu();
     }
 

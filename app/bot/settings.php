@@ -10,6 +10,9 @@ trait BotSettings
     public function exportPac(): array
     {
         $pac = $this->getPacConf();
+        if ($this->forcedCards($pac['rulessetlist'] ?? [])) {
+            $pac['ruleSnapshots'] = $this->ruleCache();
+        }
         foreach ($this->secrets() as $k => $v) {
             if ($k === 'reality_privateKey') {
                 $pac['reality']['privateKey'] = $v;
@@ -32,6 +35,11 @@ trait BotSettings
     // a backup's settings (or the old pac.json) into their places
     public function importPac(array $pac)
     {
+        if (isset($pac['ruleSnapshots'])) {
+            $this->checkRuleCache($pac['rulessetlist'] ?? [], $pac['ruleSnapshots']);
+            $this->saveRuleCache($pac['ruleSnapshots']);
+            unset($pac['ruleSnapshots']);
+        }
         foreach (['sing', 'clash'] as $type) {
             if (isset($pac["{$type}templates"])) {
                 $this->saveTemplates($type, is_array($pac["{$type}templates"]) ? $pac["{$type}templates"] : []);
@@ -73,6 +81,27 @@ trait BotSettings
         // read by the web pools (subscriptions)
         bot_write_json($this->pac, $conf, 0640, BOT_GID_WEB);
         return true;
+    }
+
+    // Read under the same lock as the write. A callback computes a patch
+    // from the latest values (e.g. toggles). Null removes just that field.
+    private function patchPacConf(array|Closure $changes): array
+    {
+        return bot_lock($this->pac, function () use ($changes) {
+            $before = $pac = $this->getPacConf();
+            $patch = $changes instanceof Closure ? $changes($pac) : $changes;
+            foreach ($patch as $key => $value) {
+                if ($value === null) {
+                    unset($pac[$key]);
+                } else {
+                    $pac[$key] = $value;
+                }
+            }
+            if ($pac !== $before) {
+                $this->setPacConf($pac);
+            }
+            return $pac;
+        });
     }
 
     /**
@@ -239,11 +268,9 @@ trait BotSettings
         if ($this->web) {
             throw new RuntimeException('no path hash in the settings');
         }
-        $p['hashbot'] = substr(hash_hmac('sha256', 'path', $this->key), 0, 32);
-        if (empty($notset)) {
-            $this->setPacConf($p);
-        }
-        return $p['hashbot'];
+        $hash = substr(hash_hmac('sha256', 'path', $this->key), 0, 32);
+        return $notset ? $hash : $this->patchPacConf(fn($pac) =>
+            empty($pac['hashbot']) ? ['hashbot' => $hash] : [])['hashbot'];
     }
 
     /**
@@ -259,9 +286,8 @@ trait BotSettings
         if ($this->web) {
             throw new RuntimeException('no admin path in the settings');
         }
-        $p['adminhash'] = bin2hex(random_bytes(16));
-        $this->setPacConf($p);
-        return $p['adminhash'];
+        return $this->patchPacConf(fn($pac) => preg_match('~^[0-9a-f]{32}$~D', $pac['adminhash'] ?? '')
+            ? [] : ['adminhash' => bin2hex(random_bytes(16))])['adminhash'];
     }
 
     public function getHashSubdomain($subdomain)
@@ -273,8 +299,8 @@ trait BotSettings
         if ($this->web) {
             return '';
         }
-        $p["{$subdomain}_domain"] = substr(hash('sha256', "$subdomain{$this->key}"), 0, 8);
-        $this->setPacConf($p);
-        return $p["{$subdomain}_domain"];
+        $field = "{$subdomain}_domain";
+        return $this->patchPacConf(fn($pac) => isset($pac[$field]) ? []
+            : [$field => substr(hash('sha256', "$subdomain{$this->key}"), 0, 8)])[$field];
     }
 }
