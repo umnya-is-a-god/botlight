@@ -400,8 +400,8 @@ $b->xrayUpdateRules();
 check('disabled entries stay out of Xray on restart', $b->xr == $merged && !str_contains(json_encode($b->xr['routing']), 'test.org'));
 $click('/routes');
 $counts = array_column(array_merge(...$b->buttons), 'text', 'callback_data');
-check('one selector, one destination list', array_keys($counts) === [
-    '/ex global', '/exRules', '/xtlsblock', '/torrents on', '/xtlsrulesset', '/ruleUpdate', '/happRouting', '/xray',
+check('routes place destinations directly below torrent blocking', count($b->buttons) === 8 && array_keys($counts) === [
+    '/ex global', '/xtlsblock', '/torrents on', '/exRules', '/xtlsrulesset', '/ruleUpdate', '/happRouting', '/xray',
 ] && $counts['/ex global'] === 'Default exit · vpn.example.org' && $counts['/ruleUpdate'] === 'Rule auto-update · 5 min');
 check('routes totals include disabled', str_ends_with($counts['/exRules'], ' · 5') && str_ends_with($counts['/xtlsblock'], ' · 1')
     && $counts['/xtlsrulesset'] === 'Ruleset · 0');

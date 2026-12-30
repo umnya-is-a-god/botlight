@@ -1096,16 +1096,16 @@ trait BotXray
                 'callback_data' => '/ex global',
             ]],
             [[
-                'text' => $this->i18n('exit destinations') . ' · ' . count($xr['exitRules'] ?? []),
-                'callback_data' => '/exRules',
-            ]],
-            [[
                 'text'          => $this->i18n('routes block') . ' · ' . count($pac['blocklist'] ?? []),
                 'callback_data' => "/xtlsblock",
             ]],
             [[
                 'text' => $this->i18n('torrent block') . ' ' . $this->i18n($filter ? 'on' : 'off'),
                 'callback_data' => '/torrents ' . ($filter ? 'off' : 'on'),
+            ]],
+            [[
+                'text' => $this->i18n('exit destinations') . ' · ' . count($xr['exitRules'] ?? []),
+                'callback_data' => '/exRules',
             ]],
             [[
                 'text'          => $this->i18n('rulesset') . ' · ' . count($pac['rulessetlist'] ?? []),
