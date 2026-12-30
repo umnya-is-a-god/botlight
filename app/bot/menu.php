@@ -203,8 +203,9 @@ trait BotMenu
             // on, plus (WARP+) or off
             $status[]  = $this->i18n($this->cachedWarpStatus() === 'off' ? 'off' : 'on') . ' ' . $this->i18n('warp');
             $portcol[] = '';
+            $bridgeReady = $this->subscriptionIp($conf) !== null;
             if (!empty($conf['bridge'])) {
-                $status[]  = $this->i18n('on') . ' bridge';
+                $status[]  = $this->i18n($bridgeReady ? 'on' : 'waiting') . ' bridge';
                 $portcol[] = $conf['bridge'];
             }
             // Keep the second column at the same offset across both groups.
@@ -222,6 +223,9 @@ trait BotMenu
                     $cron,
                 ],
             ]) . '</code>';
+            if (!$bridgeReady) {
+                $main[] = $this->i18n('mirror needs ipv4');
+            }
         }
         $menu   = [
             'main' => [
@@ -312,7 +316,10 @@ trait BotMenu
     public function mirrorMenu()
     {
         $ports  = $this->mirrorPorts();
-        $bridge = $this->getPacConf()['bridge'] ?? '';
+        $pac = $this->getPacConf();
+        $bridge = $pac['bridge'] ?? '';
+        $clientIp = $this->subscriptionIp($pac);
+        $status = $bridge === '' ? $this->i18n('off') : $this->i18n($clientIp === null ? 'waiting' : 'on') . " $bridge";
         $text[] = $this->i18n('Menu') . ' -> ' . $this->i18n('Mirror');
         $text[] = $this->i18n('mirror route');
         $text[] = 'TCP · ' . implode(', ', $ports['tcp']);
@@ -328,13 +335,18 @@ trait BotMenu
         $text[] = $this->i18n('mirror effect');
         $text[] = '';
         $text[] = $this->i18n('bridge IP') . ' · ' . ($bridge !== '' ? '<code>' . htmlspecialchars($bridge) . '</code>' : $this->i18n('off'));
+        if ($clientIp === null) {
+            $text[] = $this->i18n('mirror needs ipv4');
+        } elseif ($bridge !== '' && $bridge !== $clientIp) {
+            $text[] = $this->i18n('mirror client ipv4') . ' · <code>' . $clientIp . '</code>';
+        }
         $data[] = [
             [
                 'text'          => $this->i18n('download'),
                 'callback_data' => "/getMirror",
             ],
             [
-                'text'          => $this->i18n('bridge IP') . ': ' . ($bridge !== '' ? $this->i18n('on') . " $bridge" : $this->i18n('off')),
+                'text'          => $this->i18n('bridge IP') . ': ' . $status,
                 'callback_data' => "/setBridge",
             ],
         ];
@@ -360,26 +372,47 @@ trait BotMenu
      * limit is off (it cannot tell users apart) and the bridge IP is in the
      * ignorelist (the IP analysis would take it for a scanner).
      */
-    public function setBridge($text)
+    public function setBridge($text, ?string $ipv6 = null, ?array $previous = null)
     {
-        $ip  = trim((string) $text);
-        if ($ip !== '-' && !filter_var($ip, FILTER_VALIDATE_IP)) {
+        $ip = trim((string) $text);
+        if ($ipv6 !== null) {
+            if ($ip === '-') {
+                return $this->menu('mirror');
+            }
+            if (!filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
+                return $this->prompt($this->i18n('mirror invalid ip') . "\n" . $this->i18n('prompt bridge ipv4'),
+                    $this->i18n('mirror client ipv4'), 'setBridge', [$ipv6, $previous]);
+            }
+        } elseif (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6)) {
+            // Only stage the IPv6 in the reply. Do not change the active
+            // bridge, the ignorelist or the IP limit until both IPs are known.
+            $pac = $this->getPacConf();
+            $previous = [$pac['bridge'] ?? '', $pac['bridge_ipv4'] ?? ''];
+            return $this->prompt($this->i18n('prompt bridge ipv4'), $this->i18n('mirror client ipv4'), 'setBridge', [$ip, $previous]);
+        } elseif ($ip !== '-' && !filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
             $this->send($this->input['chat'], $this->i18n('mirror invalid ip'));
             return $this->menu('mirror');
         }
-        $this->withXrayLock(fn() => bot_lock($this->pac, fn() => $this->applyBridge($ip)));
+        $saved = $this->withXrayLock(fn() => bot_lock($this->pac,
+            fn() => $this->applyBridge($ipv6 ?? $ip, $ipv6 !== null ? $ip : null, $previous)));
+        if (!$saved) {
+            $this->send($this->input['chat'], $this->i18n('mirror not saved'));
+        }
         $this->menu('mirror');
     }
 
-    private function applyBridge(string $ip): void
+    private function applyBridge(string $ip, ?string $clientIp, ?array $previous): bool
     {
         $before = $pac = $this->getPacConf();
         $old = $pac['bridge'] ?? '';
+        if ($previous !== null && $previous !== [$old, $pac['bridge_ipv4'] ?? '']) {
+            return false;
+        }
         $white = $pac['white'] ?? [];
         if ($old !== '' && empty($pac['bridge_white_manual'])) {
             $white = array_diff($white, [$old]);
         }
-        unset($pac['bridge_white_manual']);
+        unset($pac['bridge_white_manual'], $pac['bridge_ipv4']);
         if ($ip === '-') {
             unset($pac['bridge']);
         } else {
@@ -388,6 +421,9 @@ trait BotMenu
                 $pac['bridge_white_manual'] = true;
             }
             $pac['bridge'] = $ip;
+            if ($clientIp !== null) {
+                $pac['bridge_ipv4'] = $clientIp;
+            }
             $white[]       = $ip;
             unset($pac['ip_limit'], $pac['ip_count']);
         }
@@ -405,11 +441,12 @@ trait BotMenu
                 }
             }
             if (!$applied) {
-                return;
+                return false;
             }
             $this->clearIpLimitLog();
         }
         $this->syncDeny();
+        return true;
     }
 
     // ports the server publishes (docker-compose.yml and the port switches)

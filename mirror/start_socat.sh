@@ -248,5 +248,9 @@ for u in "${old[@]}"; do
 done
 systemctl daemon-reload
 echo "forwarding to $TARGET (IPv$FAMILY): tcp $TCP_PORTS${UDP_PORTS:+, udp $UDP_PORTS}"
-echo "in the bot: /mirror -> bridge IP: this server's outgoing IP (turns the IP limit off, adds the IP to the ignorelist)"
+echo "In /mirror -> bridge IP, enter this mirror's outgoing IPv$FAMILY address."
+if [ "$FAMILY" = 6 ]; then
+    echo "When prompted, enter the mirror's public IPv4 address for clients."
+fi
+echo "Point DNS to the mirror's IPv4 address and refresh client subscriptions."
 echo "remove: sudo bash $0 remove"

@@ -13,6 +13,9 @@ register_shutdown_function(function () {
 require __DIR__ . '/../app/storage.php';
 require __DIR__ . '/../app/bot.php';
 require __DIR__ . '/../app/i18n.php';
+if (!function_exists('yaml_emit')) {
+    function yaml_emit($value) { return json_encode($value); }
+}
 if (!class_exists('CURLStringFile')) {
     class CURLStringFile {
         public function __construct(public string $data, public string $postname, public string $mime) {}
@@ -21,6 +24,7 @@ if (!class_exists('CURLStringFile')) {
 
 class MirrorBot extends Bot
 {
+    public array $xr;
     public array $switches = ['ad' => false, 'dnstt' => false];
     public bool $ocOff = false;
     public bool $reject = false;
@@ -30,11 +34,27 @@ class MirrorBot extends Bot
     public function request($method, $data, $json_header = 0)
     {
         $this->calls[] = [$method, $data];
-        return ['ok' => true, 'result' => ['message_id' => 91]];
+        return ['ok' => true, 'result' => ['message_id' => 90 + count($this->calls)]];
     }
     public function portSwitches(): array { return $this->switches; }
     public function ocDisabled(): bool { return $this->ocOff; }
-    public function getXray() { return []; }
+    public function getXray() { return $this->xr; }
+    public function originTemplate(string $type): array { return bot_read_json(__DIR__ . "/../config/$type.json"); }
+    public function respond(string $text): void
+    {
+        $this->input['callback'] = '';
+        $this->input['reply'] = array_key_last($_SESSION['reply']);
+        $this->input['message'] = $text;
+        $this->reply();
+    }
+    public function profile(string $type, string $rule = ''): string
+    {
+        $_GET = ['t' => $type, 's' => $this->xr['inbounds'][0]['settings']['clients'][0]['id'], 'r' => $rule];
+        http_response_code(200);
+        ob_start();
+        $type === 'hp' ? $this->happSubscription() : $this->subscription();
+        return ob_get_clean();
+    }
     protected function clearIpLimitLog(): void { $this->clears++; }
     public function restartXray($c, $norestart = false, $rename = null)
     {
@@ -47,15 +67,44 @@ class MirrorBot extends Bot
     }
 }
 
-$initial = ['hashbot' => 'fixture', 'white' => ['192.0.2.3'], 'ip_limit' => 60, 'ip_count' => 2];
+ob_start();
+$initial = ['hashbot' => 'fixture', 'domain' => 'vpn.example.org', 'white' => ['192.0.2.3'], 'ip_limit' => 60, 'ip_count' => 2];
 bot_write_json(BOT_DATA . '/pac.json', $initial);
 $b = new MirrorBot('', $i);
+$uid = $b->uuid();
+$b->xr = bot_read_json(__DIR__ . '/../config/xray.json');
+$b->xr['inbounds'][0]['settings']['clients'][] = ['email' => 'tester', 'id' => $uid];
 foreach (['up' => 'upstream.conf', 'ng' => 'nginx.conf'] as $dir => $file) {
     mkdir(BOT_DATA . "/$dir");
     $conf = file_get_contents(__DIR__ . '/../config/' . ($dir === 'up' ? 'upstream.conf' : 'nginx_default.conf'));
     bot_write(BOT_DATA . "/$dir/$file", $dir === 'up' ? $b->upstreamConf($conf) : $conf);
 }
 $b->ip = '192.0.2.1';
+$profiles = function (string $expected) use ($b, $uid): void {
+    $host = 'vpn.example.org';
+    $si = json_decode($b->profile('si'), true, 512, JSON_THROW_ON_ERROR);
+    $cl = $b->profile('cl');
+    $cl = function_exists('yaml_parse') ? yaml_parse($cl) : json_decode($cl, true, 512, JSON_THROW_ON_ERROR);
+    $routing = $b->happProfile($b->getPacConf(), $uid);
+    $hp = json_decode(base64_decode(substr($routing, strlen('happ://routing/onadd/'))), true, 512, JSON_THROW_ON_ERROR);
+    check("sing-box uses $expected and keeps TLS host", $si['dns']['servers'][0]['predefined'][$host] === $expected
+        && $si['outbounds'][0]['server'] === $host && $si['outbounds'][0]['tls']['server_name'] === $host
+        && $si['dns']['servers'][1]['server'] === $expected && $si['dns']['servers'][1]['tls']['server_name'] === $host);
+    $rules = array_column($si['http_clients'], null, 'tag')['bot-rules'];
+    check('VLESS and local lists skip stale addresses without disabling general DNS caching',
+        $si['outbounds'][0]['domain_resolver']['disable_cache'] && $rules['domain_resolver']['disable_cache']
+        && $si['experimental']['cache_file']['store_dns']);
+    check("Mihomo uses $expected and keeps TLS host", $cl['hosts'][$host] === $expected
+        && $cl['proxies'][0]['server'] === $host && $cl['proxies'][0]['servername'] === $host);
+    check("Happ Auto uses $expected for both resolvers", $hp['DnsHosts'][$host] === $expected
+        && $hp['RemoteDNSIP'] === $expected && $hp['DomesticDNSIP'] === $expected
+        && $hp['RemoteDNSDomain'] === "https://$host/dns-queryfixture/$uid"
+        && str_contains(base64_decode($b->profile('hp')), "@$host:443"));
+    if ($expected !== $b->ip) {
+        check('profiles exclude the backend IP', !str_contains(json_encode([$si, $cl, $hp]), $b->ip));
+    }
+};
+$profiles($b->ip);
 $b->input = ['chat' => 1, 'from' => 1, 'message_id' => 7, 'message' => '/mirror', 'username' => 'tester', 'callback' => '', 'callback_id' => false];
 $b->action();
 [$method, $menu] = end($b->calls);
@@ -91,7 +140,7 @@ check('missing server IP refuses download', end($b->calls)[0] === 'answerCallbac
 $b->ip = '192.0.2.1';
 $b->input['callback'] = '/setBridge';
 $b->action();
-check('bridge prompt', $_SESSION['reply'][91]['callback'] === 'setBridge');
+check('bridge prompt', end($_SESSION['reply'])['callback'] === 'setBridge');
 $b->setBridge('host.example');
 check('invalid bridge does not change settings', $b->getPacConf() === $initial);
 $b->reject = true;
@@ -99,22 +148,65 @@ $b->setBridge('192.0.2.7');
 check('rejected Xray settings leave the old limit and IPs intact', $b->getPacConf() === $initial && !$b->clears
     && !file_exists(BOT_DATA . '/up/deny'));
 $b->reject = false;
-$b->input['callback'] = '';
-$b->input['reply'] = 91;
-$b->input['message'] = '192.0.2.3';
-$b->reply();
+$b->respond('192.0.2.3');
 $c = $b->getPacConf();
 check('reply saves the bridge once and disables limit', $c['bridge'] === '192.0.2.3'
     && !isset($c['ip_limit']) && !isset($c['ip_count']) && $c['white'] === ['192.0.2.3'] && $b->restarts === 2 && $b->clears === 1);
+check('existing IPv4 setting needs no additional field or prompt', !isset($c['bridge_ipv4']) && empty($_SESSION['reply']));
+$profiles('192.0.2.3');
+$b->getMirror();
+check('socat still targets the main server', str_contains(end($b->calls)[1]['document']->data, 'TARGET="192.0.2.1"'));
+$b->bridgePrompt();
+$b->respond('2001:db8::7');
+check('IPv6 asks for the client IPv4 without applying changes', $b->getPacConf() === $c
+    && end($_SESSION['reply'])['args'][0] === '2001:db8::7');
+$b->respond('2001:db8::8');
+check('invalid second reply preserves previous settings and asks again', $b->getPacConf() === $c && !empty($_SESSION['reply']));
+$b->respond('-');
+check('cancel leaves the active IPv4 bridge intact', $b->getPacConf() === $c && empty($_SESSION['reply']));
 $b->setBridge('2001:db8::7');
-check('switch keeps a manually ignored IP', $b->getPacConf()['white'] === ['192.0.2.3', '2001:db8::7']);
+$b->respond('198.51.100.8');
+$v6 = $b->getPacConf();
+check('only outbound IPv6 is exempt, earlier manual IP stays', $v6['bridge'] === '2001:db8::7'
+    && $v6['bridge_ipv4'] === '198.51.100.8' && $v6['white'] === ['192.0.2.3', '2001:db8::7']
+    && !str_contains(bot_read(BOT_DATA . '/ng/limit_exempt.conf'), '198.51.100.8'));
+check('both mirror addresses are visible', str_contains($b->mirrorMenu()['text'], '198.51.100.8')
+    && str_contains($b->mirrorMenu()['text'], '2001:db8::7'));
+$profiles('198.51.100.8');
+$b->setBridge('2001:db8::9');
 $b->setBridge('192.0.2.9');
+$b->respond('198.51.100.9');
+check('stale IPv6 reply cannot overwrite a newer IPv4 bridge', $b->getPacConf()['bridge'] === '192.0.2.9'
+    && !isset($b->getPacConf()['bridge_ipv4']));
 check('old automatic exception removed from both nginx configs',
     bot_read(BOT_DATA . '/up/deny') === "allow 192.0.2.3;\nallow 192.0.2.9;\n"
     && bot_read(BOT_DATA . '/ng/limit_exempt.conf') === "192.0.2.3 1;\n192.0.2.9 1;\n");
 $b->setBridge('-');
 check('removing a bridge preserves earlier manual exceptions', !isset($b->getPacConf()['bridge'])
     && $b->getPacConf()['white'] === ['192.0.2.3'] && $b->restarts === 2);
+$profiles($b->ip);
+$legacy = $v6;
+unset($legacy['bridge_ipv4']);
+$b->setPacConf($legacy);
+check('legacy IPv6 points admin to missing IPv4', str_contains($b->mirrorMenu()['text'], $b->i18n('mirror needs ipv4')));
+foreach (['si', 'cl', 'hp'] as $type) {
+    check("legacy IPv6 never falls back to backend for $type", $b->profile($type) === '' && http_response_code() === 503);
+}
+check('installed clients can still fetch rules', str_contains($b->profile('cl', 'warp'), 'payload') && http_response_code() === 200);
+$manual = 'happ://routing/add/' . base64_encode('{"Name":"custom","RemoteDNSIP":"203.0.113.1"}');
+check('manual and disabled Happ routing stay independent', $b->happProfile($legacy + ['happrouting' => $manual], $uid) === $b->happRoutingLink($manual)
+    && $b->happProfile($legacy + ['happMode' => 'off'], $uid) === 'happ://routing/off');
+$b->setBridge('2001:db8::7');
+$b->respond('198.51.100.8');
+mkdir(BOT_DATA . '/templates');
+foreach (['si' => 'sing', 'cl' => 'clash'] as $type => $template) {
+    $b->saveTemplates($template, ['mine' => $b->originTemplate($template) + ['marker' => 'client-~ip~']]);
+    $b->xr['inbounds'][0]['settings']['clients'][0][$template . 'template'] = base64_encode('mine');
+    check("custom $template template uses bridge IPv4", str_contains($b->profile($type), 'client-198.51.100.8'));
+}
+$b->setBridge('-');
+check('removal clears both addresses', !isset($b->getPacConf()['bridge']) && !isset($b->getPacConf()['bridge_ipv4']));
+$profiles($b->ip);
 $b->setBridge('192.0.2.8');
 $c = $b->getPacConf();
 unset($c['white']);

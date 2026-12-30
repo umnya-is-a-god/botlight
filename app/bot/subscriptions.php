@@ -335,6 +335,19 @@ trait BotSubscription
         return ($c['domain'] ?? null) ?: $this->ip;
     }
 
+    // socat accepts IPv4 clients even when its connection to this server
+    // uses IPv6. Never substitute the server IP for an incomplete bridge.
+    private function subscriptionIp(array $pac): ?string
+    {
+        $bridge = $pac['bridge'] ?? '';
+        if ($bridge === '') {
+            return $this->ip;
+        }
+        $ip = filter_var($bridge, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6)
+            ? ($pac['bridge_ipv4'] ?? '') : $bridge;
+        return filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) ?: null;
+    }
+
     // Keys for a subdomain or a narrower network start with their parent's
     // key. Sorting them lets us find the closest parent in a single pass.
     private function exitPrefix(string $dest): string
@@ -755,6 +768,7 @@ trait BotSubscription
             }
         }
         $templateJson = json_encode($c);
+        $ip = $this->subscriptionIp($pac);
         $warp = array_filter($routes, fn($tag) => $tag === 'warp');
         // Older custom templates have a separate provider for WARP.
         if (str_contains($templateJson, '"~warp~"')) {
@@ -774,7 +788,7 @@ trait BotSubscription
             '~email~'        => $email,
             '~public_key~'   => $pac['xray'] ?? '',
             '~server_name~'  => $xr['inbounds'][0]['streamSettings']['realitySettings']['serverNames'][0] ?? '',
-            '~ip~'           => $this->ip,
+            '~ip~'           => $ip,
             '~outbound~'     => $outbound,
         ]), true);
 
@@ -824,6 +838,11 @@ trait BotSubscription
             } else {
                 $this->createClashRules('warp', array_keys($warp));
             }
+            return;
+        }
+        // Existing clients can still fetch their rule providers above.
+        if ($ip === null && str_contains($templateJson, '~ip~')) {
+            http_response_code(503);
             return;
         }
         if (($_GET['t'] ?? null) == 'cl') {
@@ -1076,7 +1095,20 @@ trait BotSubscription
             || ($c['dns']['strategy'] ?? '') !== 'ipv4_only') {
             return $c;
         }
-        $resolver = ['server' => 'dns-hosts', 'strategy' => 'ipv4_only'];
+        // store_dns can retain the previous server/mirror IP across profile
+        // updates. Bypass that cache only for this fixed hosts entry.
+        $resolver = ['server' => 'dns-hosts', 'strategy' => 'ipv4_only', 'disable_cache' => true];
+        foreach ($c['outbounds'] ?? [] as $i => $outbound) {
+            if (($outbound['type'] ?? '') !== 'vless' || ($outbound['server'] ?? '') !== $domain) {
+                continue;
+            }
+            $current = $outbound['domain_resolver'] ?? null;
+            if ($current === 'dns-hosts') {
+                $c['outbounds'][$i]['domain_resolver'] = $resolver;
+            } elseif (($current['server'] ?? '') === 'dns-hosts') {
+                $c['outbounds'][$i]['domain_resolver']['disable_cache'] = true;
+            }
+        }
         foreach ($servers as $i => $server) {
             if (($server['type'] ?? '') === 'https' && ($server['server'] ?? '') === $domain
                 && ($server['domain_resolver'] ?? '') === 'dns-hosts'

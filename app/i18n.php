@@ -629,8 +629,21 @@ DNS-over-HTTPS с IP:
         'ru' => 'список через запятую, например <code>example.com, 1.2.3.4</code>',
     ],
     'prompt bridge'  => [
-        'en' => 'Enter the outgoing IP of the mirror as seen by this server. Send "-" to remove it.',
-        'ru' => 'Введите исходящий IP моста, который видит основной сервер. Для удаления отправьте «-».',
+        'en' => 'Enter the outgoing IP of the mirror as seen by this server. If you enter IPv6, the bot will ask for the mirror’s public IPv4 next. Send "-" to remove the mirror.',
+        'ru' => 'Введите исходящий IP моста, который видит основной сервер. Если это IPv6, бот дополнительно запросит публичный IPv4 моста. Для удаления отправьте «-».',
+    ],
+    'prompt bridge ipv4' => [
+        'en' => 'Enter the public IPv4 address clients use to reach the mirror. Send "-" to cancel without saving.',
+        'ru' => 'Введите публичный IPv4 моста, к которому подключаются клиенты. Отправьте «-», чтобы отменить без сохранения.',
+    ],
+    'mirror client ipv4' => ['en' => 'Client-facing IPv4', 'ru' => 'IPv4 для клиентов'],
+    'mirror needs ipv4' => [
+        'en' => 'Profile updates that need the mirror’s IPv4 are paused. Open /mirror → bridge IP, enter the outgoing IP again and supply the public IPv4.',
+        'ru' => 'Обновление профилей, которым нужен IPv4 моста, приостановлено. В /mirror → IP моста повторно введите исходящий адрес и укажите публичный IPv4.',
+    ],
+    'mirror not saved' => [
+        'en' => 'Could not save the mirror settings. Check the current addresses and try again.',
+        'ru' => 'Не удалось сохранить настройки моста. Проверьте текущие адреса и повторите попытку.',
     ],
     'mirror route' => [
         'en' => 'Client → mirror (IPv4) → this server (IPv4 or IPv6)',
@@ -647,8 +660,8 @@ DNS-over-HTTPS с IP:
         'ru' => 'Направьте домен и нужные поддомены на IPv4 моста. В Cloudflare выберите DNS only. Перед удалением моста верните прежние DNS-записи.',
     ],
     'mirror effect' => [
-        'en' => 'Set the outgoing bridge IP below. This disables the VLESS IP limit and adds the bridge to the ignorelist. The indicator shows the saved setting.',
-        'ru' => 'Укажите исходящий IP моста. Бот отключит лимит IP в VLESS и добавит адрес в исключения. Индикатор показывает, задан ли IP.',
+        'en' => 'The bot adds the outgoing IP to the ignorelist, disables the VLESS IP limit and uses the mirror’s IPv4 in sing-box, Mihomo and Happ Auto. Refresh client subscriptions after changes.',
+        'ru' => 'Бот добавит исходящий IP в исключения, отключит лимит IP в VLESS и подставит IPv4 моста в sing-box, Mihomo и Happ Авто. После изменений обновите подписки на устройствах.',
     ],
     'mirror invalid ip' => ['en' => 'Invalid IP address', 'ru' => 'Неверный IP-адрес'],
     'mirror missing ip' => ['en' => 'Check the server IP in .env', 'ru' => 'Проверьте IP сервера в .env'],

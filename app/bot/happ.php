@@ -30,6 +30,10 @@ trait BotHapp
             exit;
         }
         $routing = $this->happProfile($pac, $sid);
+        if ($routing === null) {
+            http_response_code(503);
+            return;
+        }
         $body = $this->linkXray($i) . "\n";
         // Oversized FastCGI response headers can cause a 502. Happ also
         // accepts a profile in the subscription body.
@@ -108,13 +112,17 @@ trait BotHapp
         return array_map('array_keys', $items);
     }
 
-    public function happProfile(array $pac, string $uid): string
+    public function happProfile(array $pac, string $uid): ?string
     {
         switch ($this->happMode($pac)) {
             case 'off':
                 return 'happ://routing/off';
             case 'manual':
                 return $this->happRoutingLink($pac['happrouting'] ?? '');
+        }
+        $ip = $this->subscriptionIp($pac);
+        if ($ip === null) {
+            return null;
         }
         // Never put a UUID in a DoH URL supplied via the request Host or cdn.
         $host = $this->getDomain();
@@ -125,12 +133,12 @@ trait BotHapp
             'Geositeurl' => 'https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geosite.dat',
             'Geoipurl' => 'https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geoip.dat',
             'DomainStrategy' => 'IPIfNonMatch',
-            'DnsHosts' => [$host => $this->ip],
+            'DnsHosts' => [$host => $ip],
         ] + $this->happCategories($pac);
         foreach (['Remote', 'Domestic'] as $side) {
             $profile[$side . 'DNSType'] = 'DoH';
             $profile[$side . 'DNSDomain'] = $doh;
-            $profile[$side . 'DNSIP'] = $this->ip;
+            $profile[$side . 'DNSIP'] = $ip;
         }
         return 'happ://routing/onadd/' . base64_encode(json_encode($profile, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES));
     }
