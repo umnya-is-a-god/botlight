@@ -46,6 +46,7 @@ rebuild: # пересборка образов заново, по одному: 
 d: # остановка контейнеров
 	-kill -9 $(shell cat ./.update_pid 2>/dev/null) > /dev/null
 	docker compose down --remove-orphans
+	@if [ "$(MAKECMDGOALS)" != r ] && [ -d .asn-block ]; then python3 -IB scripts/asn_block.py --remove; fi
 dv: # остановка контейнеров
 	docker compose down -v
 r: d u
@@ -75,6 +76,7 @@ delete: # полное удаление бота: только его конте
 	make uncron
 	-kill -9 $(shell cat ./.update_pid 2>/dev/null) > /dev/null
 	docker compose down -v --rmi all --remove-orphans
+	@if [ -d .asn-block ]; then python3 -IB scripts/asn_block.py --remove; fi
 	rm -rf /root/vpnbot
 s:
 	git status -su

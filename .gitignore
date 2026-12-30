@@ -1,6 +1,7 @@
 /app/config.php
 # the bot's working state (settings, keys, configs): scripts/migrate_data.sh
 /data/
+/.asn-block/
 /certs/*
 !/certs/.gitkeep
 /logs/*

@@ -1,6 +1,25 @@
 <?php
 
 $i = [
+    'asn help' => [
+        'en' => "Drops incoming packets from the selected networks on Botlight ports. This includes legitimate clients. Mirror's bridge IP is exempt.\n\nNetworks refresh daily. Reports arrive on Mondays at 09:00 and on the first day of each month.",
+        'ru' => "На портах Botlight отбрасываются входящие пакеты из выбранных сетей, в том числе от обычных клиентов. IP моста исключён.\n\nСети обновляются ежедневно. Отчёты приходят по понедельникам в 09:00 и первого числа каждого месяца.",
+    ],
+    'asn empty' => ['en' => 'The list is empty. Add an ASN to enable blocking.', 'ru' => 'Список пуст. Для включения блокировки добавьте ASN.'],
+    'asn prompt' => ['en' => 'Enter ASN numbers with or without AS, separated by commas or spaces. Up to 32 in total.', 'ru' => 'Введите номера с AS или без него через пробел или запятую. Всего можно добавить до 32 ASN.'],
+    'asn invalid' => ['en' => 'Nothing added. Enter valid ASN numbers, up to 32 in total.', 'ru' => 'Ничего не добавлено. Проверьте номера и лимит в 32 ASN.'],
+    'asn enable' => ['en' => 'Enable blocking', 'ru' => 'Включить блокировку'],
+    'asn disable' => ['en' => 'Disable blocking', 'ru' => 'Выключить блокировку'],
+    'asn pending' => ['en' => 'Waiting for the server. Refresh with 🔄. If this persists, check the updater, python3 and nftables.', 'ru' => 'Ждём подтверждения сервера. Нажмите 🔄. Если статус не меняется, проверьте службу обновлений, python3 и nftables.'],
+    'asn failed' => ['en' => 'Could not confirm the firewall settings. Check nftables and the updater on the server.', 'ru' => 'Сервер не подтвердил применение правил. Проверьте nftables и службу обновлений на сервере.'],
+    'asn stale' => ['en' => 'Network update failed. For these ASNs only previously verified prefixes, if any, are blocked', 'ru' => 'Сети не обновились. У этих ASN блокируются только ранее проверенные подсети, если они есть'],
+    'asn week' => ['en' => 'Week', 'ru' => 'За неделю'],
+    'asn month' => ['en' => 'Month', 'ru' => 'За месяц'],
+    'asn packets' => ['en' => 'Packets dropped', 'ru' => 'Отброшено пакетов'],
+    'asn ips' => ['en' => 'Unique source IPs', 'ru' => 'Уникальных IP'],
+    'asn change' => ['en' => 'Packets vs last week', 'ru' => 'Пакеты к прошлой неделе'],
+    'asn mtd' => ['en' => 'Packets this month', 'ru' => 'Пакетов с начала месяца'],
+    'asn partial' => ['en' => 'Incomplete period or counters. A restart or the IP limit may affect the totals.', 'ru' => 'Статистика неполная. Возможны неполный период, перезагрузка или достижение лимита IP.'],
     'rule auto-update' => ['en' => 'Rule auto-update', 'ru' => 'Автообновление правил'],
     'min' => ['en' => 'min', 'ru' => 'мин'],
     'rule update note' => [

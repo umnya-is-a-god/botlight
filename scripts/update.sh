@@ -33,6 +33,7 @@ done
 echo "$$" > "$pwd/.update_pid"
 last_fetch=0
 last_images=0
+last_asn=0
 
 # Compose can return no rows even if it exits successfully. Check the
 # full service list and require an explicit success from our healthchecks.
@@ -302,6 +303,12 @@ do
     # fetch the bot repository (origin) hourly on the host; the bot reads
     # the fetched refs to report new commits and signed tags
     now=$(date +%s)
+    # The host, never a container, owns nftables. No work before opt-in.
+    if { (( now - last_asn >= 10 )) && [[ -f data/asn-status.json ]]; } ||
+       { (( now - last_asn >= 60 )) && [[ -f .asn-block/state.json ]]; }; then
+        last_asn=$now
+        python3 -IB "$pwd/scripts/asn_block.py" &
+    fi
     if (( now - last_fetch >= 3600 )); then
         last_fetch=$now
         git -C "$pwd" fetch -q --tags origin >/dev/null 2>&1 &

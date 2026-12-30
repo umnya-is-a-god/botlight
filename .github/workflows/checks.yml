@@ -50,6 +50,7 @@ jobs:
           php tests/accounting_test.php
           php tests/monitor_test.php
           php tests/mirror_test.php
+          php tests/asn_test.php
           php tests/warp_status_test.php
           php tests/exits_test.php
           php tests/rulesets_test.php
@@ -57,6 +58,11 @@ jobs:
           php tests/restore_test.php
           bash tests/image_versions_test.sh
           bash tests/image_inputs_test.sh
+      - name: ASN filter and counters in an isolated network
+        run: |
+          python3 -IB tests/asn_test.py
+          command -v nft >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq nftables; }
+          sudo unshare --net -- python3 -IB tests/asn_network_test.py
       - name: Mini App sign-in
         run: php tests/webapp_auth_test.php
       - name: Mini App exit nodes

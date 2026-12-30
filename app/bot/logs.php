@@ -114,6 +114,9 @@ trait BotLogs
                 'callback_data' => '/denyList 0 0',
             ],
         ];
+        if ($this->isMainAdmin()) {
+            $data[] = [['text' => 'ASN Block ' . $this->i18n($this->asnStatus($pac)[0]), 'callback_data' => '/asn']];
+        }
         $data[] = [
             [
                 'text'          => $this->i18n('analyze'),

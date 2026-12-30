@@ -47,6 +47,8 @@ apt install -y \
     git \
     iptables \
     iproute2 \
+    python3 \
+    nftables \
     xtables-addons-common \
     xtables-addons-dkms
 if ! command -v docker >/dev/null 2>&1; then
