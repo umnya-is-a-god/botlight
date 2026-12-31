@@ -38,7 +38,10 @@ $i = [
     'happ edit' => ['en' => 'Replace or delete profile', 'ru' => 'Заменить или удалить профиль'],
     'happ note' => ['en' => 'Auto uses active MetaCubeX geo categories. Other traffic goes direct. Both DNS modes use your AdGuard DoH. Refresh the subscription and reconnect.', 'ru' => 'Авто использует активные категории MetaCubeX из geo. Остальной трафик идёт напрямую. Оба режима DNS используют ваш AdGuard DoH. Обновите подписку и переподключитесь.'],
     'rs help' => ['en' => 'Tap a name to toggle it or an exit to edit. S = sing-box, M = mihomo, P = Process, A = Android package.', 'ru' => 'Нажмите на имя, чтобы переключить правило, или на выход для настройки. S — sing-box, M — mihomo, P — процесс, A — пакет Android.'],
-    'rs ask name' => ['en' => 'Enter a name of up to 32 characters. Letters, digits, spaces and . _ + - are allowed.', 'ru' => 'Введите имя до 32 символов. Можно использовать буквы, цифры, пробелы и . _ + -'],
+    'rs ask name' => [
+        'en' => 'Enter a name of up to 32 characters. Start with a letter or digit. Spaces and <code>. _ + @ -</code> are also allowed after the first character.',
+        'ru' => 'Введите имя до 32 символов. Начните с буквы или цифры. Со второго символа также допустимы пробелы и <code>. _ + @ -</code>.',
+    ],
     'rs ask links' => ['en' => 'Send one or two public HTTPS links (.srs and .mrs), separated by a space or newline. Send - to start with Process or Package.', 'ru' => 'Пришлите одну или две публичные HTTPS-ссылки (.srs и .mrs) через пробел или с новой строки. Чтобы начать с Process или Package, отправьте -'],
     'rs ask process' => ['en' => 'Send process names separated by commas or newlines. Use - to cancel.', 'ru' => 'Пришлите имена процессов через запятую или с новой строки. Для отмены отправьте -'],
     'rs ask package' => ['en' => 'Send Android package names separated by commas or newlines. Use - to cancel.', 'ru' => 'Пришлите имена пакетов Android через запятую или с новой строки. Для отмены отправьте -'],
