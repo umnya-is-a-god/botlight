@@ -250,7 +250,7 @@ trait BotRuleSetMenu
             foreach (array_slice(array_keys($items), $page * $size, $size, true) as $index => $item) {
                 $rows[] = [
                     $button($this->i18n($items[$item] ? 'on' : 'off') . " $item", 'flip', (string) $index),
-                    $button('✖', 'drop', (string) $index),
+                    $button($this->i18n('delete'), 'drop', (string) $index),
                 ];
             }
             if ($pages > 1) {
@@ -268,7 +268,8 @@ trait BotRuleSetMenu
             $text[] = $this->i18n('rs scope');
             $choices = [];
             foreach ($this->rsChoices($nodes) as $option) {
-                $label = ($option === $card['target'] ? '✓ ' : '') . ($this->isExitNodeTag($option) ? '↗ ' : '') . $this->rsTargetLabel($option);
+                $selected = $step === 'exit' && $option === $target;
+                $label = ($selected ? '✓ ' : '') . ($this->isExitNodeTag($option) ? '↗ ' : '') . $this->rsTargetLabel($option);
                 $choices[] = $button($label, 'choose', $option);
             }
             $rows = array_chunk($choices, 2);
@@ -289,7 +290,7 @@ trait BotRuleSetMenu
                 $has = isset($card['links'][$kind]);
                 $line = [$button(($has ? '✏️ ' : '+ ') . strtoupper($kind), 'field', $kind)];
                 if ($has && (count($card['links']) > 1 || !empty($card['process']) || !empty($card['package']))) {
-                    $line[] = $button('✖ ' . strtoupper($kind), 'unlink', $kind);
+                    $line[] = $button($this->i18n('delete') . ' ' . strtoupper($kind), 'unlink', $kind);
                 }
                 $rows[] = $line;
             }

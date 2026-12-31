@@ -70,7 +70,7 @@ trait BotRuleSets
 
     private function validRuleName(string $name): bool
     {
-        return (bool) preg_match('/^[\pL\pN][\pL\pN ._+@-]{0,31}$/uD', $name);
+        return (bool) preg_match('/^[\pL\pN][\pL\pN ._+@!-]{0,31}$/uD', $name);
     }
 
     private function checkCard(array $card): void
