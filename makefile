@@ -99,6 +99,6 @@ cron: # установка задачи в cron для автозапуска п
 uncron: # удаление задачи из cron
 	@crontab -l 2>/dev/null | grep -v "cd /root/vpnbot && make r" | crontab -
 
-.PHONY: exit-add exit-list exit-replace exit-remove
-exit-add exit-list exit-replace exit-remove:
+.PHONY: exit-add exit-list exit-replace exit-remove exit-flag
+exit-add exit-list exit-replace exit-remove exit-flag:
 	@bash ./scripts/exit_node.sh $@

@@ -54,9 +54,8 @@ trait BotSettings
     }
 
     /**
-     * State of the cron loop (when it last made a backup, reset the stats,
-     * checked the certificate): /data/state.json, apart from the settings
-     * the bot writes, so the two processes do not overwrite each other.
+     * Local state (cron timestamps, exit flags) in /data/state.json.
+     * Update individual keys under lock so workers keep each other's changes.
      */
     public function getState(): array
     {

@@ -404,7 +404,7 @@ trait BotLists
             foreach ($domains as $k => $v) {
                 if ($type === 'rulessetlist' && is_array($v)) {
                     if ($this->isExitNodeTag($v['target'])) {
-                        $nodes ??= $this->exitNodes($this->getXray());
+                        $nodes ??= $this->exitNodeLabels($this->getXray());
                     }
                     $data[] = $this->rsRow((string) $k, $v, $nodes ?? []);
                     continue;

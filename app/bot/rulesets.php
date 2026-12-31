@@ -13,7 +13,7 @@ trait BotRuleSets
         return in_array($target, ['warp', 'server-direct'], true) || $this->isExitNodeTag($target);
     }
 
-    // Server direct, WARP and nodes all use the proxy on the client.
+    // Main server, WARP and nodes all use the proxy on the client.
     private function ruleSetGroup(string $target): string
     {
         return match (strtolower($target)) {

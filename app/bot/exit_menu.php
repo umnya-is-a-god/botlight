@@ -4,10 +4,21 @@ trait BotExitMenu
 {
     private const EXIT_RULES_PER_PAGE = 10;
 
+    // Flags are for display only. All callbacks and routes keep the ASCII tag.
+    private function exitNodeLabels(array $xr): array
+    {
+        $flags = $this->getState()['exitFlags'] ?? [];
+        $labels = [];
+        foreach ($this->exitNodes($xr) as $tag => $node) {
+            $labels[$tag] = (isset($flags[$tag]) ? $flags[$tag] . ' ' : '') . substr($tag, 5);
+        }
+        return $labels;
+    }
+
     private function defaultExitLabel(array $xr): string
     {
         $mode = $xr['exitDefault'] ?? 'direct';
-        return $mode === 'direct' ? $this->getDomain() : $this->exitLabel($mode, $this->exitNodes($xr));
+        return $mode === 'direct' ? $this->getDomain() : $this->exitLabel($mode, $this->exitNodeLabels($xr));
     }
 
     private function exitLabel(string $tag, array $nodes): string
@@ -16,7 +27,7 @@ trait BotExitMenu
             'direct' => $this->i18n('exit direct'),
             'warp' => 'WARP',
             'delete' => $this->i18n('delete'),
-            default => isset($nodes[$tag]) ? '↗ ' . substr($tag, 5) : '⛔ ' . htmlspecialchars($tag),
+            default => isset($nodes[$tag]) ? '↗ ' . $nodes[$tag] : '⛔ ' . htmlspecialchars($tag),
         };
     }
 
@@ -31,7 +42,7 @@ trait BotExitMenu
             return;
         }
         $xr = $this->getXray();
-        $nodes = $this->exitNodes($xr);
+        $nodes = $this->exitNodeLabels($xr);
         $rules = $xr['exitRules'] ?? [];
         $last = max(0, (int) ceil(count($rules) / self::EXIT_RULES_PER_PAGE) - 1);
         $page = min($last, max(0, $page));
@@ -73,7 +84,7 @@ trait BotExitMenu
     private function selectExit(string $scope, string $choice): Closure
     {
         $xr = $this->getXray();
-        $nodes = $this->exitNodes($xr);
+        $nodes = $this->exitNodeLabels($xr);
         $options = ['direct', 'warp', ...array_keys($nodes)];
         $current = '';
         $page = 0;

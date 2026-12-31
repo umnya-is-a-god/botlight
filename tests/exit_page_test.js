@@ -11,9 +11,10 @@ const inventory = (revision, names, xray = 'running') => ({
     revision, xray, nodes: names.map(name => ({name, protocol: 'vless', used: false})),
 });
 
-async function openPage(lang) {
+async function openPage(lang, ui = {}) {
     const element = () => ({
         files: [], children: [], classList: {toggle(key, value) { this[key] = value; }}, reset() {},
+        focus() {}, select() {}, showModal() { this.open = true; }, close() { this.open = false; },
         append(child) { this.children.push(child); },
         replaceChildren(fragment) { this.children = fragment.children; },
     });
@@ -43,6 +44,7 @@ async function openPage(lang) {
     await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual(sent.map(r => r.action), ['list']);
     assert.ok(get('save').textContent);
+    Object.assign(ui, {get, replies, sent});
 
     return async (action, name, revision, responses, names, message, expected = {}) => {
         sent.length = 0;
@@ -62,6 +64,46 @@ async function openPage(lang) {
         return get('refresh').hidden;
     };
 }
+
+test('one optional flag before a valid alias and no other emoji', () => {
+    const alias = page.match(/<input id="alias"[^>]+>/)[0];
+    const pattern = new RegExp('^(?:' + alias.match(/pattern="([^"]+)"/)[1] + ')$', 'u');
+    assert.ok('🇩🇪 West_123-ABC'.length <= Number(alias.match(/maxlength="(\d+)"/)[1]));
+    for (const value of ['West_123-ABC', '🇩🇪 West_123-ABC', '🇩🇪Frankfurt']) assert.ok(pattern.test(value));
+    for (const value of ['🎈 Frankfurt', '🇩🇪', '🇩🇪 🇫🇷 F', '🇫🇷 LongerThan012']) assert.ok(!pattern.test(value));
+});
+
+test('change or clear an in-use flag without submitting the open replacement form', async () => {
+    const ui = {};
+    const run = await openPage('en', ui);
+    const {get, sent, replies} = ui;
+    const node = (revision, flag) => ({revision, nodes:[{name:'Frankfurt', protocol:'vless', flag, used:true}]});
+    await run('add', '🇩🇪 Frankfurt', 'r0', [node('r1', '🇩🇪')], ['🇩🇪 Frankfurt'], 'Node saved. Xray startup was not confirmed');
+    assert.equal(sent[0].name, '🇩🇪 Frankfurt');
+    const actions = () => get('nodes').children[0].children.at(-1).children;
+    assert.deepEqual(actions().map(button => button.textContent), ['Replace', 'Flag']);
+    actions()[0].onclick();
+    get('source').value = 'unsaved configuration';
+    for (const [before, flag, revision, next, display] of [
+        ['🇩🇪','🇫🇷','r1','r2','🇫🇷 Frankfurt'], ['🇫🇷','','r2','r3','Frankfurt'],
+    ]) {
+        actions()[1].onclick();
+        assert.equal(get('flag').value, before);
+        get('flag').value = flag;
+        replies.push(node(next, flag || undefined));
+        get('flagForm').onsubmit({preventDefault() {}});
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(get('flagDialog').open, false);
+        assert.deepEqual(sent.at(-1), {action:'flag', name:'Frankfurt', input:flag, revision, initData:'test'});
+        assert.equal(get('nodes').children[0].children[0].textContent, display + ' · VLESS');
+        assert.equal(get('heading').textContent, 'Replace · ' + display);
+        assert.equal(get('source').value, 'unsaved configuration');
+        assert.equal(get('status').textContent, flag ? 'Flag saved' : 'Flag removed');
+    }
+    actions()[1].onclick();
+    get('flagCancel').onclick();
+    assert.equal(sent.length, 3);
+});
 
 test('confirmed changes use the returned list and revision, with warnings only for startup problems', async () => {
     const run = await openPage('ru');
@@ -98,10 +140,10 @@ test('a listed name after a lost add reply clears the form without claiming the 
 
 test('a delayed manual refresh can reconcile the submitted name', async () => {
     const run = await openPage('ru');
-    await run('add', 'de', 'r0', [{error:'offline'}, {error:'failed'}], [],
-        'Не удалось обновить список нод.', {alias:'de', error:true});
+    await run('add', '🇩🇪 de', 'r0', [{error:'offline'}, {error:'failed'}], [],
+        'Не удалось обновить список нод.', {alias:'🇩🇪 de', error:true});
     await run('list', '', 'r0', [inventory('r1', ['de'])], ['de'],
-        'Нода «de» есть в списке.', {alias:'', source:'', error:false});
+        'Нода «🇩🇪 de» есть в списке.', {alias:'', source:'', error:false});
 });
 
 test('lost removal and read replies recover without a second removal', async () => {

@@ -8,11 +8,16 @@ require __DIR__ . '/../app/exit_manager.php';
 class TestExitManager extends ExitManager
 {
     public array $xr = ['inbounds' => [['settings' => ['clients' => []]]], 'outbounds' => []];
+    public array $state = ['lastCheck' => 42];
+    public int $restarts = 0;
+    public function getState(): array { return $this->state; }
+    public function updateState(callable $fn): array { return $this->state = $fn($this->state); }
     public function config(): array { return ['admin' => [1, 2]]; }
     public function getXray() { return $this->xr; }
     public function getPacConf() { return []; }
     public function restartXray($c, $norestart = false, $rename = null)
     {
+        $this->restarts++;
         $this->xr = $c;
         return true;
     }
@@ -49,7 +54,32 @@ check('remove idle exit', $b->webExit($remove)['nodes'] === []);
 $mixed = ['name' => 'West_123-ABC', 'revision' => $list['revision']] + $add;
 $added = $b->webExit($mixed);
 check('mixed-case name survives import and listing', ($added['nodes'][0]['name'] ?? '') === $mixed['name']);
-foreach (['1Invalid', 'Bad name', 'Bad/name', 'LongerThan012', 'Bad,name'] as $name) {
+foreach (['1Invalid', 'Bad name', 'Bad/name', 'LongerThan012', 'Bad,name', '🇩🇪', '🇩🇪🇫🇷 West', '🚀 West', 'West🇦🇹'] as $name) {
     check("reject invalid name $name", $b->webExit(['name' => $name] + $mixed) === ['error' => 'invalid']);
 }
+$flagged = $b->webExit(['name' => '🇩🇪 Frankfurt', 'revision' => $added['revision']] + $add);
+check('flag is display-only on add', $flagged['nodes'][1] === ['name' => 'Frankfurt', 'protocol' => 'vless', 'used' => false, 'flag' => '🇩🇪']
+    && isset($b->exitNodes($b->xr)['node-Frankfurt']) && !str_contains(serialize($b->xr), '🇩🇪'));
+check('country does not disambiguate a duplicate', $b->webExit(['name' => '🇫🇷Frankfurt', 'revision' => $flagged['revision']] + $add) === ['error' => 'duplicate']);
+$b->xr['exitDefault'] = 'node-Frankfurt';
+$b->xr['exitRules'] = ['example.org' => 'node-Frankfurt'];
+$before = $b->xr;
+$starts = $b->restarts;
+$change = $owner + ['action' => 'flag', 'name' => 'Frankfurt', 'revision' => $flagged['revision']];
+check('only owner can set flags', $b->webExit(['initData' => $sign(2), 'input' => '🇦🇹'] + $change) === ['error' => 'denied']);
+check('missing field never clears a flag', $b->webExit($change) === ['error' => 'invalid']);
+foreach (['🇩', '🇩🇪🇦🇹', 'DE', '🇩🇪 ', '⭐'] as $symbol) {
+    check('reject invalid flag ' . $symbol, $b->webExit(['input' => $symbol] + $change) === ['error' => 'invalid']);
+}
+$changed = $b->webExit(['input' => '🇳🇱'] + $change);
+check('in-use flag changes without restart or keys', $changed['nodes'][1]['flag'] === '🇳🇱' && $changed['nodes'][1]['used']
+    && $b->xr === $before && $b->restarts === $starts && !isset($changed['xray']));
+check('stale flag change rejected', $b->webExit(['input' => ''] + $change) === ['error' => 'stale']);
+$blank = $b->webExit(['input' => '', 'revision' => $changed['revision']] + $change);
+check('explicit clear on active node keeps all assignments', !isset($blank['nodes'][1]['flag']) && $b->xr === $before && $b->restarts === $starts);
+$marked = $b->webExit(['name' => $mixed['name'], 'input' => '🇫🇷', 'revision' => $blank['revision']] + $change);
+$replaced = $b->webExit(['action' => 'replace', 'input' => $url(), 'revision' => $marked['revision']] + $mixed);
+check('replace keeps flag on existing 12 character name', ($replaced['nodes'][0]['flag'] ?? '') === '🇫🇷');
+$removed = $b->webExit(['action' => 'remove', 'name' => $mixed['name'], 'revision' => $replaced['revision']] + $owner);
+check('removed node leaves no flag and preserves other state', count($removed['nodes']) === 1 && empty($b->state['exitFlags']) && $b->state['lastCheck'] === 42);
 done();

@@ -17,11 +17,11 @@ if (($argv[1] ?? '') === '--serve') {
 
 try {
     $cmd = $argv[1] ?? '';
-    $input = in_array($cmd, ['exit-add', 'exit-replace'], true) ? stream_get_contents(STDIN, 32769) : '';
+    $input = in_array($cmd, ['exit-add', 'exit-replace', 'exit-flag'], true) ? stream_get_contents(STDIN, 32769) : '';
     $result = (new ExitManager('', []))->executeExit(str_starts_with($cmd, 'exit-') ? substr($cmd, 5) : '', $argv[2] ?? '', $input);
     if (isset($result['error'])) {
         $message = match ($result['error']) {
-            'invalid' => 'Invalid name, VLESS link or single-peer WireGuard configuration.',
+            'invalid' => 'Invalid name, country flag, VLESS link or single-peer WireGuard configuration.',
             'duplicate', 'missing' => 'Check the alias with make exit-list. Use exit-replace for an existing node.',
             'used' => 'Node in use. Reassign all routes and users before removal.',
             default => 'Failed to apply exit configuration. Check Xray on this server.',
@@ -31,8 +31,10 @@ try {
     }
     if ($cmd === 'exit-list') {
         foreach ($result['nodes'] as $item) {
-            echo $item['name'], ' ', $item['protocol'], PHP_EOL;
+            echo $item['name'], ' ', $item['protocol'], isset($item['flag']) ? ' ' . $item['flag'] : '', PHP_EOL;
         }
+    } elseif ($cmd === 'exit-flag') {
+        echo $input === '' ? "Flag removed.\n" : "Flag saved.\n";
     } else {
         echo "Saved. Xray ", $result['xray'], PHP_EOL;
     }

@@ -26,13 +26,13 @@ trait BotRuleSetMenu
         return ['text' => $text, 'callback_data' => rtrim("/rs $action $token $value")];
     }
 
-    private function rsTargetLabel(string $tag): string
+    private function rsTargetLabel(string $tag, array $nodes): string
     {
         return match ($tag) {
             'warp' => 'WARP',
-            'server-direct' => 'Server direct',
+            'server-direct' => 'Main server',
             'proxy', 'direct', 'block' => strtoupper($tag),
-            default => $this->isExitNodeTag($tag) ? substr($tag, 5) : $tag,
+            default => $nodes[$tag] ?? $tag,
         };
     }
 
@@ -44,7 +44,7 @@ trait BotRuleSetMenu
     private function rsExitLabel(string $tag, array $nodes): string
     {
         return $this->isExitNodeTag($tag) && !isset($nodes[$tag])
-            ? $this->exitLabel($tag, $nodes) : '→ ' . $this->rsTargetLabel($tag);
+            ? $this->exitLabel($tag, $nodes) : '→ ' . $this->rsTargetLabel($tag, $nodes);
     }
 
     private function rsRow(string $key, array $card, array $nodes): array
@@ -212,7 +212,7 @@ trait BotRuleSetMenu
     {
         $choices = ['proxy', 'direct', 'block'];
         if ($this->isMainAdmin()) {
-            $choices = [...$choices, 'server-direct', 'warp', ...array_keys($nodes ?? $this->exitNodes($this->getXray()))];
+            $choices = [...$choices, 'warp', 'server-direct', ...array_keys($nodes ?? $this->exitNodes($this->getXray()))];
         }
         return $choices;
     }
@@ -227,8 +227,10 @@ trait BotRuleSetMenu
         $button = fn($label, $action, $value = '') => $this->rsButton($label, $action, $token, $value);
         $text = ['<b>' . htmlspecialchars($card['name']) . '</b>'];
         $target = $card['target'];
-        $nodes = $this->isExitNodeTag($target) ? $this->exitNodes($this->getXray()) : null;
-        if ($nodes !== null && !isset($nodes[$target])) {
+        $choosing = $step === 'target' || $step === 'exit';
+        $nodes = $this->isExitNodeTag($target) || ($choosing && $this->isMainAdmin())
+            ? $this->exitNodeLabels($this->getXray()) : [];
+        if ($this->isExitNodeTag($target) && !isset($nodes[$target])) {
             $text[] = $this->exitLabel($target, $nodes) . ' · ' . $this->i18n('rs missing node');
         }
         $categories = [];
@@ -264,12 +266,12 @@ trait BotRuleSetMenu
         if ($step === 'second') {
             $kind = isset($card['links']['srs']) ? 'mrs' : 'srs';
             $rows[] = [$button('+ ' . strtoupper($kind), 'field', $kind), $button($this->i18n('rs skip'), 'step', 'target')];
-        } elseif ($step === 'target' || $step === 'exit') {
+        } elseif ($choosing) {
             $text[] = $this->i18n('rs scope');
             $choices = [];
             foreach ($this->rsChoices($nodes) as $option) {
                 $selected = $step === 'exit' && $option === $target;
-                $label = ($selected ? '✓ ' : '') . ($this->isExitNodeTag($option) ? '↗ ' : '') . $this->rsTargetLabel($option);
+                $label = ($selected ? '✓ ' : '') . ($this->isExitNodeTag($option) ? '↗ ' : '') . $this->rsTargetLabel($option, $nodes);
                 $choices[] = $button($label, 'choose', $option);
             }
             $rows = array_chunk($choices, 2);
@@ -305,7 +307,7 @@ trait BotRuleSetMenu
                 }
             }
             $time = $card['seconds'] % 3600 ? $card['seconds'] . 's' : ($card['seconds'] / 3600) . 'h';
-            $line = [$button($this->rsExitLabel($target, $nodes ?? []), 'step', 'exit')];
+            $line = [$button($this->rsExitLabel($target, $nodes), 'step', 'exit')];
             if ($card['links']) {
                 $line[] = $button('⏱ ' . $time, 'step', 'time');
             }

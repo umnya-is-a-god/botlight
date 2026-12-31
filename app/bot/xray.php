@@ -1298,7 +1298,7 @@ trait BotXray
                 'text' => $this->i18n('exit user') . ' · ' . (match ($this->userExit($c)) {
                     'inherit' => $this->defaultExitLabel($xray),
                     'direct' => $this->getDomain(),
-                    default => $this->exitLabel($this->userExit($c), $this->exitNodes($xray)),
+                    default => $this->exitLabel($this->userExit($c), $this->exitNodeLabels($xray)),
                 }),
                 'callback_data' => "/ex u$uid",
             ],
