@@ -204,8 +204,9 @@ trait BotMenu
             $status[]  = $this->i18n($this->cachedWarpStatus() === 'off' ? 'off' : 'on') . ' ' . $this->i18n('warp');
             $portcol[] = '';
             $bridgeReady = $this->subscriptionIp($conf) !== null;
+            $accessPending = $this->accessRulesPending();
             if (!empty($conf['bridge'])) {
-                $status[]  = $this->i18n($bridgeReady ? 'on' : 'waiting') . ' bridge';
+                $status[]  = $this->i18n($bridgeReady && !$accessPending ? 'on' : 'waiting') . ' bridge';
                 $portcol[] = $conf['bridge'];
             }
             // Keep the second column at the same offset across both groups.
@@ -225,6 +226,9 @@ trait BotMenu
             ]) . '</code>';
             if (!$bridgeReady) {
                 $main[] = $this->i18n('mirror needs ipv4');
+            }
+            if ($accessPending) {
+                $main[] = '🟡 ' . $this->i18n('nginx access pending');
             }
         }
         $menu   = [
@@ -319,7 +323,9 @@ trait BotMenu
         $pac = $this->getPacConf();
         $bridge = $pac['bridge'] ?? '';
         $clientIp = $this->subscriptionIp($pac);
-        $status = $bridge === '' ? $this->i18n('off') : $this->i18n($clientIp === null ? 'waiting' : 'on') . " $bridge";
+        $pending = $this->accessRulesPending();
+        $color = $pending || $clientIp === null ? 'waiting' : ($bridge === '' ? 'off' : 'on');
+        $status = $this->i18n($color) . ($bridge === '' ? '' : " $bridge");
         $text[] = $this->i18n('Menu') . ' -> ' . $this->i18n('Mirror');
         $text[] = $this->i18n('mirror route');
         $text[] = 'TCP · ' . implode(', ', $ports['tcp']);
@@ -334,7 +340,10 @@ trait BotMenu
         $text[] = $this->i18n('mirror dns');
         $text[] = $this->i18n('mirror effect');
         $text[] = '';
-        $text[] = $this->i18n('bridge IP') . ' · ' . ($bridge !== '' ? '<code>' . htmlspecialchars($bridge) . '</code>' : $this->i18n('off'));
+        $text[] = $this->i18n('bridge IP') . ' · ' . ($bridge !== '' ? '<code>' . htmlspecialchars($bridge) . '</code>' : $this->i18n($color));
+        if ($pending) {
+            $text[] = $this->i18n('nginx access pending');
+        }
         if ($clientIp === null) {
             $text[] = $this->i18n('mirror needs ipv4');
         } elseif ($bridge !== '' && $bridge !== $clientIp) {
@@ -350,6 +359,9 @@ trait BotMenu
                 'callback_data' => "/setBridge",
             ],
         ];
+        if ($pending) {
+            $data[] = [['text' => '🔄 ' . $this->i18n('mirror refresh'), 'callback_data' => '/menu mirror']];
+        }
         $data[] = [
             [
                 'text'          => $this->i18n('back'),

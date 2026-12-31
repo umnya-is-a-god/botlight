@@ -74,6 +74,9 @@ trait BotLogs
     public function ipMenu()
     {
         $text   = $this->i18n('config') . ' -> ' . $this->i18n('IP & Logs');
+        if ($this->accessRulesPending()) {
+            $text .= "\n\n🟡 " . $this->i18n('nginx access pending');
+        }
         $pac    = $this->getPacConf();
         $d      = count(($pac['deny'] ?? null) ?: []);
         $w      = count(($pac['white'] ?? null) ?: []);
@@ -764,9 +767,22 @@ trait BotLogs
         bot_lock($this->pac, fn() => $this->applyDeny());
     }
 
-    private function applyDeny(): void
+    private const ACCESS_INCLUDES = ['up' => '/up/deny', 'ng' => '/ng/limit_exempt.conf'];
+
+    private function accessRulesPending(): bool
     {
-        $pac = $this->getPacConf();
+        clearstatcache();
+        foreach (self::ACCESS_INCLUDES as $path) {
+            if (is_file(BOT_DATA . $path . '.pending')) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private function applyDeny(bool $retry = false): void
+    {
+        $before = $pac = $this->getPacConf();
         $pac['white'] = array_values(array_filter(($pac['white'] ?? null) ?: [], [$this, 'validIpOrCidr']));
         $pac['deny']  = array_values(array_filter(($pac['deny'] ?? null) ?: [], [$this, 'validIpOrCidr']));
         // Keep the bridge after an ignorelist reset, without undoing an explicit ban.
@@ -792,13 +808,39 @@ trait BotLogs
                 }
             }
         }
-        $this->setPacConf($pac);
-        if ($this->applyNginxInclude(BOT_DATA . '/up/deny', $text, 'up')) {
-            $this->reloadNginx('up');
+        if ($pac !== $before) {
+            $this->setPacConf($pac);
         }
-        if (is_file(BOT_DATA . '/ng/nginx.conf') &&
-            $this->applyNginxInclude(BOT_DATA . '/ng/limit_exempt.conf', $this->limitExemptConf(), 'ng')) {
-            $this->reloadNginx('ng');
+        $changes = [];
+        foreach (self::ACCESS_INCLUDES as $service => $path) {
+            $file = BOT_DATA . $path;
+            $pending = "$file.pending";
+            clearstatcache();
+            if ($retry && (!is_file($pending) || is_link($pending))) {
+                continue;
+            }
+            $content = $service === 'up' ? $text : $this->limitExemptConf();
+            // Even an empty list needs a confirmed reload. Stage both before
+            // contacting either container so an interrupted edit can recover.
+            if (!is_file($pending) || is_link($pending) || bot_read($pending) !== $content) {
+                bot_write($pending, $content);
+            }
+            $changes[$service] = [$file, $content];
+        }
+        foreach ($changes as $service => [$file, $content]) {
+            $command = $service === 'up' ? self::NGINX_UP : self::NGINX_NG;
+            try {
+                $ok = $this->applyNginxInclude($file, $content, $service, fn() =>
+                    $this->sshRun("sh /scripts/check_nginx_reload.sh /var/run/nginx.pid $command -s reload", $service)['rc'] === 0);
+            } catch (RuntimeException $e) {
+                if ($this->restoring) {
+                    throw $e;
+                }
+                $ok = false;
+            }
+            if (!$ok && !$retry) {
+                error_log("nginx $service: IP rules pending validation or reload");
+            }
         }
     }
 

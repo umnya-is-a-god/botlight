@@ -656,6 +656,11 @@ DNS-over-HTTPS с IP:
         'ru' => 'Введите публичный IPv4 моста, к которому подключаются клиенты. Отправьте «-», чтобы отменить без сохранения.',
     ],
     'mirror client ipv4' => ['en' => 'Client-facing IPv4', 'ru' => 'IPv4 для клиентов'],
+    'nginx access pending' => [
+        'en' => 'Nginx has not confirmed the IP rules. Previous exceptions may still apply. The bot retries every minute.',
+        'ru' => 'Nginx не подтвердил применение правил IP. Старые исключения могут ещё действовать. Бот повторяет попытку раз в минуту.',
+    ],
+    'mirror refresh' => ['en' => 'Refresh status', 'ru' => 'Обновить статус'],
     'mirror needs ipv4' => [
         'en' => 'Profile updates that need the mirror’s IPv4 are paused. Open /mirror → bridge IP, enter the outgoing IP again and supply the public IPv4.',
         'ru' => 'Обновление профилей, которым нужен IPv4 моста, приостановлено. В /mirror → IP моста повторно введите исходящий адрес и укажите публичный IPv4.',

@@ -31,6 +31,8 @@ class MirrorBot extends Bot
     public int $restarts = 0;
     public int $clears = 0;
     public array $calls = [];
+    public array $results = [];
+    public array $commands = [];
     public function request($method, $data, $json_header = 0)
     {
         $this->calls[] = [$method, $data];
@@ -63,7 +65,9 @@ class MirrorBot extends Bot
     }
     public function sshRun($cmd, $service, $wait = true, $log = '/dev/null'): array
     {
-        return ['rc' => 0, 'err' => '', 'out' => ''];
+        $action = $service . (str_contains($cmd, '-s reload') ? ' reload' : ' validate');
+        $this->commands[] = $action;
+        return ['rc' => array_key_exists($action, $this->results) ? $this->results[$action] : 0, 'err' => '', 'out' => ''];
     }
 }
 
@@ -215,4 +219,47 @@ $b->syncDeny();
 check('active bridge stays exempt on ignorelist reset', $b->getPacConf()['white'] === ['192.0.2.8']);
 $b->denyIp('192.0.2.8');
 check('an explicit block is not silently removed', bot_read(BOT_DATA . '/up/deny') === "deny 192.0.2.8;\n");
+
+// Removing the last automatic exception generates two empty files. The
+// active workers may still have the previous IP until each reload succeeds.
+$up = BOT_DATA . '/up/deny';
+$ng = BOT_DATA . '/ng/limit_exempt.conf';
+$b->setPacConf(['hashbot' => 'fixture', 'domain' => 'vpn.example.org']);
+$b->setBridge('192.0.2.7');
+$b->results = ['up reload' => 1, 'ng reload' => null];
+$b->bridgePrompt();
+$b->respond('-');
+$menu = $b->mirrorMenu();
+check('removal saved, both failed reloads pending', !isset($b->getPacConf()['bridge'])
+    && bot_read("$up.pending") === '' && bot_read("$ng.pending") === '');
+check('no false off on failed reload', str_contains($menu['text'], $b->i18n('nginx access pending'))
+    && !str_contains($menu['text'], '🔴') && str_contains($menu['data'][0][1]['text'], '🟡')
+    && $menu['data'][1][0]['callback_data'] === '/menu mirror');
+$profiles($b->ip);
+$retry = new MirrorBot('', $i);
+$retry->results = ['up reload' => 1];
+$retry->retryPendingConfigs();
+check('one confirmed reload only clears its own queue', is_file("$up.pending") && !is_file("$ng.pending")
+    && bot_read("$up.prev") === "allow 192.0.2.7;\n" && !$retry->calls);
+check('partial recovery still yellow', str_contains($b->mirrorMenu()['data'][0][1]['text'], '🟡'));
+$retry = new MirrorBot('', $i);
+$retry->retryPendingConfigs();
+check('only remaining include retried, confirmed off', $retry->commands === ['up validate', 'up reload']
+    && !is_file("$up.pending") && str_contains($b->mirrorMenu()['data'][0][1]['text'], '🔴'));
+
+$b->results = ['ng validate' => 1, 'up validate' => null];
+$b->commands = [];
+$b->setBridge('192.0.2.8');
+check('rejected and unavailable validators leave old files untouched', $b->commands === ['up validate', 'ng validate']
+    && bot_read($up) === '' && bot_read($ng) === '' && is_file("$up.pending") && is_file("$ng.pending"));
+$b->results = ['ng reload' => 1];
+$b->setBridge('192.0.2.9');
+check('replacement supersedes pending bridge', !is_file("$up.pending")
+    && bot_read("$ng.pending") === "192.0.2.9 1;\n" && str_contains($b->mirrorMenu()['data'][0][1]['text'], '🟡'));
+bot_write("$ng.pending", "192.0.2.8 1;\n");
+$retry = new MirrorBot('', $i);
+$retry->retryPendingConfigs();
+check('retry uses current settings instead of stale file', $retry->commands === ['ng validate', 'ng reload']
+    && bot_read($ng) === "192.0.2.9 1;\n" && bot_read($up) === "allow 192.0.2.9;\n"
+    && !is_file("$ng.pending") && str_contains($b->mirrorMenu()['data'][0][1]['text'], '🟢'));
 done();

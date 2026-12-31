@@ -8,7 +8,7 @@ trait BotRemote
 
     // A missing result never authorizes a rename. Backups and Xray must
     // succeed now. Other offline services can validate the candidate later.
-    public function applyConfig(string $file, string $content, string $service, string $test, int $mode = 0600, ?int $gid = null, bool $checkOnly = false): bool
+    public function applyConfig(string $file, string $content, string $service, string $test, int $mode = 0600, ?int $gid = null, bool $checkOnly = false, ?Closure $activate = null): bool
     {
         $dir = [
             'xr' => '/xray',
@@ -17,7 +17,7 @@ trait BotRemote
             'oc' => '/etc/ocserv',
             'ad' => '/config',
         ][$service];
-        return bot_lock($file, function () use ($file, $content, $service, $test, $mode, $gid, $dir, $checkOnly) {
+        return bot_lock($file, function () use ($file, $content, $service, $test, $mode, $gid, $dir, $checkOnly, $activate) {
             bot_write("$file.new", $content, $mode, $gid, false);
             try {
                 $r = $test === '' ? ['rc' => null] :
@@ -25,6 +25,10 @@ trait BotRemote
                 if ($r['rc'] !== 0) {
                     if ($this->restoring || $checkOnly) {
                         throw new RuntimeException("Cannot validate $service configuration");
+                    }
+                    // This caller maintains a durable pending file until activation.
+                    if ($activate !== null) {
+                        return false;
                     }
                     if ($r['rc'] === null && $service !== 'xr') {
                         if (!rename("$file.new", "$file.pending")) {
@@ -49,11 +53,21 @@ trait BotRemote
                 if ($this->restoring) {
                     $this->restoreServices[$service] = true;
                 }
-                if (is_file($file)) {
-                    bot_write("$file.prev", bot_read($file), $mode, $gid, false);
+                $previous = is_file($file) ? bot_read($file) : null;
+                // A reload retry must not overwrite the previous good file.
+                if ($activate === null || $previous !== $content) {
+                    if ($previous !== null) {
+                        bot_write("$file.prev", $previous, $mode, $gid, false);
+                    }
+                    if (!rename("$file.new", $file)) {
+                        throw new RuntimeException("cannot write $file");
+                    }
                 }
-                if (!rename("$file.new", $file)) {
-                    throw new RuntimeException("cannot write $file");
+                if ($activate !== null && !$activate()) {
+                    if ($this->restoring) {
+                        throw new RuntimeException("Failed to activate $file");
+                    }
+                    return false;
                 }
                 @unlink("$file.pending");
                 return true;
@@ -73,7 +87,7 @@ trait BotRemote
         foreach ([
             'ocserv/ocserv.conf' => 'oc', 'adguard/AdGuardHome.yaml' => 'ad',
             'ng/nginx.conf' => 'ng', 'up/upstream.conf' => 'up',
-            'ng/adguard.conf' => 'ng', 'ng/limit_exempt.conf' => 'ng', 'up/deny' => 'up',
+            'ng/adguard.conf' => 'ng',
         ] as $path => $service) {
             $file = BOT_DATA . '/' . $path;
             clearstatcache();
@@ -114,13 +128,18 @@ trait BotRemote
                 $this->withXrayLock(fn() => $this->syncXrayPath());
             }
         }
+        // A bridge or IP list may have changed since validation. Regenerate
+        // these two includes under the same lock as the interactive edit.
+        if ($this->accessRulesPending()) {
+            bot_lock($this->pac, fn() => $this->applyDeny(true));
+        }
     }
 
     // Each include gets its own test file. Validate it in the parent
     // configuration, even if a different include is being changed.
-    private function applyNginxInclude(string $file, string $content, string $service): bool
+    private function applyNginxInclude(string $file, string $content, string $service, ?Closure $activate = null): bool
     {
-        return bot_lock($file, function () use ($file, $content, $service) {
+        return bot_lock($file, function () use ($file, $content, $service, $activate) {
             $parent = dirname($file) . ($service === 'up' ? '/upstream.conf' : '/nginx.conf');
             $conf = bot_read($parent);
             $include = '/etc/nginx/bot/' . basename($file);
@@ -130,7 +149,7 @@ trait BotRemote
             }
             bot_write("$file.test", $conf);
             try {
-                return $this->applyConfig($file, $content, $service, "nginx -t -q -c $include.test");
+                return $this->applyConfig($file, $content, $service, "nginx -t -q -c $include.test", activate: $activate);
             } finally {
                 @unlink("$file.test");
             }

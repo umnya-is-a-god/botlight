@@ -154,6 +154,8 @@ jobs:
           '
           docker compose exec -T ng nginx -t -q -c /etc/nginx/bot/nginx.conf
           docker compose exec -T up nginx -t -q -c /etc/nginx/bot/upstream.conf
+          docker compose exec -T ng sh /scripts/check_nginx_reload.sh /var/run/nginx.pid nginx -c /etc/nginx/bot/nginx.conf -s reload
+          docker compose exec -T up sh /scripts/check_nginx_reload.sh /var/run/nginx.pid nginx -c /etc/nginx/bot/upstream.conf -s reload
           docker compose exec -T php python3 -IB - < tests/ruleset_source_test.py
           if ! docker compose exec -T php php < tests/vpn_start_test.php; then
             docker compose logs --tail 20 oc xr
