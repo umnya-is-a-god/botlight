@@ -182,7 +182,7 @@ trait BotRuleSetMenu
     {
         $list = $this->getPacConf()['rulessetlist'] ?? [];
         $index = 0;
-        foreach ($list as $key => $value) {
+        foreach ($this->orderedRuleSets($list) as $key => $value) {
             if ($this->rsRevision($key, $value) !== $token) {
                 $index++;
                 continue;

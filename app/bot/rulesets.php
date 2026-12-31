@@ -13,6 +13,28 @@ trait BotRuleSets
         return in_array($target, ['warp', 'server-direct'], true) || $this->isExitNodeTag($target);
     }
 
+    // Server direct, WARP and nodes all use the proxy on the client.
+    private function ruleSetGroup(string $target): string
+    {
+        return match (strtolower($target)) {
+            'block', 'reject', 'reject-drop' => 'block',
+            'direct' => 'direct',
+            default => 'proxy',
+        };
+    }
+
+    // Keep IDs and insertion order within each group. Xray uses the
+    // original stored order for overlapping server exits.
+    private function orderedRuleSets(array $list): array
+    {
+        $groups = ['block' => [], 'direct' => [], 'proxy' => []];
+        foreach ($list as $id => $entry) {
+            $target = is_array($entry) ? $entry['target'] : ($this->parseRuleSetKey((string) $id)[0] ?? '');
+            $groups[$this->ruleSetGroup($target)][$id] = $entry;
+        }
+        return $groups['block'] + $groups['direct'] + $groups['proxy'];
+    }
+
     private function ruleSeconds(string $input): int
     {
         if (!preg_match('/^(\d{1,8})([smhd]?)$/D', $input, $m)) {

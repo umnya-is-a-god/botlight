@@ -464,21 +464,25 @@ foreach (['cl' => $cl['proxies'], 'si' => $si['outbounds']] as $type => $profile
         && !str_contains(json_encode($profiles), 'exit.example.net'));
 }
 $b->ruleName('Private');
-$b->respond('-');
+$b->respond("https://example.org/private.srs\nhttps://example.org/private.mrs");
+$b->tap('choose', 'direct');
+$b->tap('interval', '24h');
 $b->tap('step', 'package');
 $b->tap('field', 'package');
 $b->respond('org.example.private');
 $b->tap('step', 'edit');
-$b->tap('step', 'exit');
-$b->tap('choose', 'direct');
 $before = $b->starts;
 $b->tap('save');
 check('app DIRECT stays local', $b->starts === $before && in_array('PROCESS-NAME, org.example.private, DIRECT', $b->profile('cl', $uid)['rules'], true));
 unset($b->xr['exitRules']);
 $siRules = $b->profile('si', $uid)['route']['rules'];
 $clRules = $b->profile('cl', $uid)['rules'];
-check('application overrides plain PAC even without any explicit exit providers',
-    array_slice($clRules, -3) === ['PROCESS-NAME, org.example.private, DIRECT', 'RULE-SET, pac, PROXY', 'MATCH, DIRECT']
-    && array_slice($siRules, -2)[0]['package_name'] === ['org.example.private']
+check('DIRECT before proxy within lists and apps, both before plain PAC without explicit exits',
+    array_slice($clRules, -8, 4) === ['RULE-SET, Private, DIRECT', 'RULE-SET, Video-node-DE, PROXY',
+        'PROCESS-NAME, org.example.private, DIRECT', 'PROCESS-NAME, chrome.exe, app-WARP']
+    && array_slice($clRules, -2) === ['RULE-SET, pac, PROXY', 'MATCH, DIRECT']
+    && array_column(array_slice($siRules, -7, 2), 'rule_set') === [['Private'], ['Video-node-DE']]
+    && array_slice($siRules, -5)[0] == ['package_name' => ['org.example.private'], 'action' => 'route', 'outbound' => 'direct']
+    && array_slice($siRules, -4, 3) === $siApps
     && end($siRules) == ['outbound' => 'MyProxy', 'rule_set' => ['pac']]);
 done();

@@ -141,7 +141,7 @@ trait BotAppRoutes
         $name = $sing ? 'tag' : 'name';
         $used = array_merge(array_column($c[$section], $name), array_column($c['proxy-groups'] ?? [], 'name'));
         $labels = $rules = [];
-        foreach ($pac['rulessetlist'] ?? [] as $card) {
+        foreach ($this->orderedRuleSets($pac['rulessetlist'] ?? []) as $card) {
             if (!is_array($card) || empty($card['enabled'])) {
                 continue;
             }

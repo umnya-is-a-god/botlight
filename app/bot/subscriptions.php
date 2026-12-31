@@ -935,6 +935,7 @@ trait BotSubscription
                 }
             }
             $reserved = array_merge(array_keys($c['rule-providers'] ?? []), array_column($c['rules'] ?? [], 'name'));
+            $groups = ['block' => [], 'direct' => [], 'proxy' => []];
             foreach ($this->clientRuleSets($p, 'mrs', $uid, $domain, $reserved) as $name => $set) {
                 [$type, $behavior, $time, $url, $format] = $set;
                 if (!preg_match('/^(\d+)([smhd]?)$/D', $time, $interval) || (int) $interval[1] < 1) {
@@ -953,10 +954,12 @@ trait BotSubscription
                     'behavior' => $behavior,
                     'format'   => $format === 'mrs' ? 'mrs' : 'yaml',
                 ];
-                $position = in_array($target, ['REJECT', 'REJECT-DROP'], true) ? 0 : $at;
-                array_splice($c['rules'], $position, 0, [['RULE-SET', $name, $target]]);
-                $at++;
+                $groups[$this->ruleSetGroup($target)][] = ['RULE-SET', $name, $target];
             }
+            // Blocks precede the template guards. Direct and proxy lists
+            // follow explicit destinations and precede the ordinary PAC.
+            array_splice($c['rules'], $at, 0, array_merge($groups['direct'], $groups['proxy']));
+            $c['rules'] = array_merge($groups['block'], $c['rules']);
         }
         unset($c['add-rule-providers']);
         if (empty($c['rule-providers'])) {

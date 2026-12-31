@@ -163,6 +163,12 @@ trait BotLists
         return max(1, min((int) $this->limit, 45));
     }
 
+    private function menuEntries(string $type): array
+    {
+        $entries = $this->getPacConf()[$type] ?? [];
+        return $type === 'rulessetlist' ? $this->orderedRuleSets($entries) : $entries;
+    }
+
     public function backXtlsList($type, $page = 0, ?string $focus = null)
     {
         $addresses = in_array($type, ['white', 'deny'], true);
@@ -170,7 +176,7 @@ trait BotLists
             $this->syncDeny(); // sorts and deduplicates before finding the page
         }
         if ($focus !== null) {
-            $entries = $this->getPacConf()[$type] ?? [];
+            $entries = $this->menuEntries($type);
             $index = array_search($focus, $addresses ? array_values($entries) : array_keys($entries), true);
             $page = intdiv((int) $index, $this->listPageSize());
         }
@@ -370,7 +376,7 @@ trait BotLists
                 'callback_data' => "/include $type",
             ],
         ];
-        $domains = $this->getPacConf()[$type] ?? [];
+        $domains = $this->menuEntries($type);
         $query = '';
         if ($type === 'includelist') {
             $query = $_SESSION['pacSearch'] ?? '';
