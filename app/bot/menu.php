@@ -536,22 +536,18 @@ trait BotMenu
             $text[] = "<blockquote>";
             array_push($text, ...$this->domainLines());
             $text[] = "</blockquote>";
+            $domainButtons = [[
+                'text'          => "{$this->i18n('delete')} {$conf['domain']}",
+                'callback_data' => '/deldomain',
+            ]];
         } else {
             $text[] = $this->i18n('domain explain');
+            $domainButtons = [['text' => $this->i18n('install domain'), 'callback_data' => '/domain']];
         }
-
-        $data = [
-            [
-                [
-                    'text'          => !empty($conf['domain']) ? "{$this->i18n('delete')} {$conf['domain']}" : $this->i18n('install domain'),
-                    'callback_data' => !empty($conf['domain']) ? '/deldomain' : '/domain',
-                ],
-                [
-                    'text'          => $this->i18n('nip.io'),
-                    'callback_data' => '/addNipdomain',
-                ],
-            ],
-        ];
+        if (empty($conf['domain']) || preg_match('~(?:^|\.)nip\.io\.?$~iD', $conf['domain'])) {
+            $domainButtons[] = ['text' => $this->i18n('nip.io'), 'callback_data' => '/addNipdomain'];
+        }
+        $data = [$domainButtons];
         if (!empty($conf['domain'])) {
             if ($cert = $this->nginxGetTypeCert()) {
                 switch ($cert) {

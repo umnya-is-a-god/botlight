@@ -20,7 +20,7 @@ trait BotAsn
         return [($config['enabled'] ?? false) === true && !empty($numbers), $numbers];
     }
 
-    private function asnStatus(array $pac): array
+    private function asnStatus(array $pac, int $id = 0): array
     {
         [$enabled, $numbers] = $this->asnSettings($pac);
         $file = BOT_DATA . '/asn-status.json';
@@ -38,6 +38,16 @@ trait BotAsn
         if (($s['updated'] ?? 0) < time() - 120 || ($s['requested'] ?? []) !== ($enabled ? $numbers : [])
             || inet_pton($s['bridge'] ?? '') !== inet_pton($pac['bridge'] ?? '')) {
             return ['waiting', $this->i18n('asn pending')];
+        }
+        if ($id || count($s['failed'] ?? []) === 1) {
+            $number = $id ?: (int) $s['failed'][0];
+            $active = in_array($number, $s['active'] ?? [], true);
+            if (in_array($number, $s['failed'] ?? [], true)) {
+                $reason = in_array($number, $s['empty'] ?? [], true) ? 'asn no announcements' : 'asn fetch failed';
+                $note = $this->i18n($reason) . ' ' . $this->i18n($active ? 'asn cached' : 'asn not covered');
+                return ['waiting', $id ? $note : "AS$number · $note"];
+            }
+            return $active ? ['on', ''] : ['waiting', $this->i18n('asn pending')];
         }
         if (!empty($s['failed'])) {
             $failed = implode(', AS', array_map('intval', $s['failed']));
@@ -70,6 +80,10 @@ trait BotAsn
         $pac = $this->getPacConf();
         $this->requestAsnCheck($pac);
         [$enabled, $numbers] = $this->asnSettings($pac);
+        if ($action === 'stats' && in_array($id, $numbers, true)) {
+            $this->asnStats($pac, $id, $page);
+            return;
+        }
         [$color, $note] = $this->asnStatus($pac);
         $text = 'ASN Block ' . $this->i18n($color) . "\n\n" . $this->i18n('asn help');
         if (!$numbers) {
@@ -89,7 +103,10 @@ trait BotAsn
         $page = $action === 'page' ? $id : $page;
         [$items, $nav] = $this->menuPage($numbers, $page, 8, '/asn page');
         foreach ($items as $number) {
-            $rows[] = [['text' => "AS$number   🗑 " . $this->i18n('delete'), 'callback_data' => "/asn del $number $page"]];
+            $rows[] = [
+                ['text' => "AS$number", 'callback_data' => "/asn stats $number $page"],
+                ['text' => $this->i18n('delete'), 'callback_data' => "/asn del $number $page"],
+            ];
         }
         if ($nav) {
             $rows[] = $nav;
@@ -99,6 +116,53 @@ trait BotAsn
             ['text' => '🔄', 'callback_data' => "/asn page $page"],
         ];
         $this->exitPage($text, $rows);
+    }
+
+    private function asnStats(array $pac, int $id, int $page): void
+    {
+        [$color, $note] = $this->asnStatus($pac, $id);
+        $lines = ["<b>AS$id</b> " . $this->i18n($color)];
+        if ($note !== '') {
+            $lines[] = $note;
+        }
+        try {
+            $stats = bot_read_json(BOT_DATA . '/asn-stats.json');
+        } catch (RuntimeException $e) {
+            $stats = [];
+        }
+        $partial = false;
+        foreach (['week', 'month'] as $period) {
+            $row = $stats[$period]['asns'][$id] ?? null;
+            $lines[] = '';
+            if (!$row) {
+                $lines[] = $this->i18n("asn $period") . ' · ' . $this->i18n('asn no stats');
+                continue;
+            }
+            $partial = $partial || $row['partial'];
+            $lines[] = '<b>' . $this->i18n("asn $period from") . ' ' . htmlspecialchars($stats[$period]['start'])
+                . '</b>' . ($row['partial'] ? ' ⚠️' : '');
+            $lines[] = $this->i18n('asn packets') . ' · ' . (int) $row['packets'];
+            $lines[] = $this->i18n('asn ips') . ' · ' . (int) $row['unique'];
+            foreach ($row['ports'] as $port => $packets) {
+                $lines[] = htmlspecialchars($port) . ' · ' . (int) $packets;
+            }
+        }
+        $lines[] = '';
+        $before = $stats['history'][0][$id] ?? null;
+        $last = $stats['history'][1][$id] ?? null;
+        if ($before !== null && $last !== null) {
+            $change = $before ? sprintf(' (%+.1f%%)', 100 * ($last - $before) / $before) : '';
+            $lines[] = $this->i18n('asn comparison') . ' · ' . (int) $before . ' → ' . (int) $last . $change;
+        } else {
+            $lines[] = $this->i18n('asn need weeks');
+        }
+        if ($partial) {
+            $lines[] = "\n⚠️ " . $this->i18n('asn detail partial');
+        }
+        $this->exitPage(implode("\n", $lines), [[
+            ['text' => $this->i18n('back'), 'callback_data' => "/asn page $page"],
+            ['text' => '🔄', 'callback_data' => "/asn stats $id $page"],
+        ]]);
     }
 
     public function addAsns($text): void

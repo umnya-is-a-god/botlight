@@ -33,12 +33,14 @@ class NetworkTest(unittest.TestCase):
         self.assertEqual(client.stdout.readline(), b"ready\n")
         self.remote = ["nsenter", "-t", str(client.pid), "-n"]
         run("ip", "link", "add", "server", "type", "veth", "peer", "name", "client")
+        self.addCleanup(run, "ip", "link", "delete", "server")
         run("ip", "link", "set", "client", "netns", str(client.pid))
         for dev, host, cmd in (("server", 1, []), ("client", 2, self.remote)):
             run(*cmd, "ip", "link", "set", dev, "up")
             run(*cmd, "ip", "address", "add", f"192.0.2.{host}/24", "dev", dev)
             run(*cmd, "ip", "-6", "address", "add", f"2001:db8::{host}/64", "dev", dev, "nodad")
         run("nft", "add", "table", "inet", "unrelated")
+        self.addCleanup(run, "nft", "delete", "table", "inet", "unrelated")
         self.keys = asn["periods"](dt.datetime(2027, 1, 29, 10))
         self.ports = ["tcp80", "tcp443", "udp443"]
         self.nets = {64512: ["192.0.2.0/24", "2001:db8::/32"], 64513: ["192.0.2.2/32"]}
@@ -72,6 +74,46 @@ with socket.socket(socket.AF_INET6 if ':' in host else socket.AF_INET, int(kind)
             except TimeoutError:
                 received = b""
             self.assertEqual(received, b"fixture" if allowed else b"", (addr, port, kind))
+
+    def test_asn_cards(self):
+        state = {}
+        week = dt.datetime(2027, 2, 1, 9)
+
+        def update(now):
+            table = asn["apply"](state, asn["objects"](), self.nets, "", self.ports, now)
+            asn["publish_stats"](table, state, now)
+            raw = asn["STATS"].read_text()
+            self.assertNotIn("192.0.2.", raw)
+            self.assertNotIn("2001:db8:", raw)
+            return json.loads(raw)
+
+        update(week - dt.timedelta(days=1))
+        self.addCleanup(run, "nft", "delete", "table", "inet", "botlight_asn")
+        update(week)
+        self.send(443, False)
+        self.send(443, False)
+        self.send(80, False, ipv6=True, udp=False)
+        cards = update(week)["week"]["asns"]
+        # A packet matching both ASNs is attributed to the first match only.
+        self.assertEqual(cards["64512"], {"packets": 3, "unique": 2, "partial": False,
+                                         "ports": {"TCP/80": 1, "TCP/443": 0, "UDP/443": 2}})
+        self.assertEqual((cards["64513"]["packets"], cards["64513"]["unique"]), (0, 0))
+        # A change in announcement ownership must not lose either ASN's counts.
+        self.nets[64512] = ["2001:db8::/32"]
+        update(week)
+        self.send(443, False)
+        self.send(443, False)
+        row = update(week)["week"]["asns"]["64513"]
+        self.assertEqual((row["packets"], row["unique"], row["ports"]["UDP/443"]), (2, 1, 2))
+        self.assertEqual(asn["snapshot"](asn["objects"](), "w20270201")["unique"], 2)
+        update(week + dt.timedelta(weeks=1))
+        self.send(443, False)
+        stats = update(week + dt.timedelta(weeks=2))
+        self.assertEqual(stats["history"], [{"64512": 3, "64513": 2}, {"64512": 0, "64513": 1}])
+        self.assertEqual(stats["week"]["asns"]["64513"]["packets"], 0)
+        self.assertEqual(stats["month"]["asns"]["64513"]["packets"], 3)
+        self.nets.clear()
+        self.assertEqual(update(week + dt.timedelta(weeks=2))["month"]["asns"]["64513"]["unique"], 1)
 
     def test_packets_and_rotation(self):
         mod = asn["tick"].__globals__
@@ -143,6 +185,8 @@ with socket.socket(socket.AF_INET6 if ':' in host else socket.AF_INET, int(kind)
             key = asn["periods"](dt.datetime.now())[0]
             report = asn["snapshot"](objects(), key)
             self.assertEqual((report["packets"], report["unique"], report["partial"]), (2, 1, True))
+            card = asn["details"](objects(), {"partial": [], "since": {"64512": 0}}, key)["asns"]["64512"]
+            self.assertEqual((card["ports"]["UDP/443"], card["unique"], card["partial"]), (2, 1, True))
         self.assertTrue(json.loads(Path(".asn-block/state.json").read_text())["partial"])
         pac.write_text("{}")
         asn["tick"]()
@@ -151,6 +195,7 @@ with socket.socket(socket.AF_INET6 if ':' in host else socket.AF_INET, int(kind)
         with patch.object(sys, "argv", ["asn_block.py", "--remove"]):
             asn["main"]()
         self.assertIsNone(objects())
+        self.assertFalse(asn["STATS"].exists())
         self.assertIn("unrelated", subprocess.check_output(["nft", "list", "tables"], text=True))
 
 

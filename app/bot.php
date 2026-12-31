@@ -325,7 +325,7 @@ class Bot
             case preg_match('~^/analysisIp(?:\s(\d+))?(\snew)?$~', $this->input['callback'], $m):
                 $this->analysisIp((int) ($m[1] ?? 0), new: !empty($m[2]));
                 break;
-            case preg_match('~^/asn(?: (on|off|add|page|del)(?: (\d{1,10})(?: (\d))?)?)?$~D', $this->input['callback'], $m):
+            case preg_match('~^/asn(?: (on|off|add|page|stats|del)(?: (\d{1,10})(?: (\d))?)?)?$~D', $this->input['callback'], $m):
                 $this->asnMenu($m[1] ?? '', (int) ($m[2] ?? 0), (int) ($m[3] ?? 0));
                 break;
             case preg_match('~^/ipMenu$~', $this->input['callback'], $m):

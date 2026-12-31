@@ -2,8 +2,8 @@
 
 $i = [
     'asn help' => [
-        'en' => "Drops incoming packets from the selected networks on Botlight ports. This includes legitimate clients. Mirror's bridge IP is exempt.\n\nNetworks refresh daily. Reports arrive on Mondays at 09:00 and on the first day of each month.",
-        'ru' => "На портах Botlight отбрасываются входящие пакеты из выбранных сетей, в том числе от обычных клиентов. IP моста исключён.\n\nСети обновляются ежедневно. Отчёты приходят по понедельникам в 09:00 и первого числа каждого месяца.",
+        'en' => "Drops incoming packets from the selected networks on Botlight ports. This includes legitimate clients. Mirror's bridge IP is exempt.\n\nNetworks refresh daily. Reports arrive on Mondays at 09:00 and on the first day of each month. Tap an ASN to see its statistics.",
+        'ru' => "На портах Botlight отбрасываются входящие пакеты из выбранных сетей, в том числе от обычных клиентов. IP моста исключён.\n\nСети обновляются ежедневно. Отчёты приходят по понедельникам в 09:00 и первого числа каждого месяца. Нажмите на номер ASN, чтобы открыть его статистику.",
     ],
     'asn empty' => ['en' => 'The list is empty. Add an ASN to enable blocking.', 'ru' => 'Список пуст. Для включения блокировки добавьте ASN.'],
     'asn prompt' => ['en' => 'Enter ASN numbers with or without AS, separated by commas or spaces. Up to 32 in total.', 'ru' => 'Введите номера с AS или без него через пробел или запятую. Всего можно добавить до 32 ASN.'],
@@ -13,6 +13,16 @@ $i = [
     'asn pending' => ['en' => 'Waiting for the server. Refresh with 🔄. If this persists, check the updater, python3 and nftables.', 'ru' => 'Ждём подтверждения сервера. Нажмите 🔄. Если статус не меняется, проверьте службу обновлений, python3 и nftables.'],
     'asn failed' => ['en' => 'Could not confirm the firewall settings. Check nftables and the updater on the server.', 'ru' => 'Сервер не подтвердил применение правил. Проверьте nftables и службу обновлений на сервере.'],
     'asn stale' => ['en' => 'Network update failed. For these ASNs only previously verified prefixes, if any, are blocked', 'ru' => 'Сети не обновились. У этих ASN блокируются только ранее проверенные подсети, если они есть'],
+    'asn no announcements' => ['en' => 'RIPEstat reports no currently announced networks.', 'ru' => 'По данным RIPEstat, сейчас нет анонсируемых подсетей.'],
+    'asn fetch failed' => ['en' => 'Network update failed.', 'ru' => 'Не удалось обновить подсети.'],
+    'asn cached' => ['en' => 'Blocking previously verified networks.', 'ru' => 'Блокируются ранее проверенные подсети.'],
+    'asn not covered' => ['en' => 'No saved networks to block.', 'ru' => 'Сохранённых подсетей нет. Этот ASN пока не блокируется.'],
+    'asn week from' => ['en' => 'Week starting', 'ru' => 'Неделя с'],
+    'asn month from' => ['en' => 'Month starting', 'ru' => 'Месяц с'],
+    'asn no stats' => ['en' => 'No data', 'ru' => 'Нет данных'],
+    'asn comparison' => ['en' => 'Packets in the last two full weeks', 'ru' => 'Пакеты за две последние полные недели'],
+    'asn need weeks' => ['en' => 'Comparison requires two consecutive full weeks.', 'ru' => 'Для сравнения нужны две полные недели подряд.'],
+    'asn detail partial' => ['en' => 'Incomplete statistics. Earlier packets may be missing from the IP and port counts.', 'ru' => 'Статистика неполная. Часть пакетов могла не попасть в разбивку по портам и подсчёт IP.'],
     'asn week' => ['en' => 'Week', 'ru' => 'За неделю'],
     'asn month' => ['en' => 'Month', 'ru' => 'За месяц'],
     'asn packets' => ['en' => 'Packets dropped', 'ru' => 'Отброшено пакетов'],
