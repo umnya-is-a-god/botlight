@@ -23,38 +23,40 @@ trait BotAsn
     private function asnStatus(array $pac, int $id = 0): array
     {
         [$enabled, $numbers] = $this->asnSettings($pac);
+        $pending = ['waiting', $this->i18n('asn pending'), []];
         $file = BOT_DATA . '/asn-status.json';
         try {
             $s = is_file($file) ? bot_read_json($file) : [];
         } catch (RuntimeException $e) {
-            return ['waiting', $this->i18n('asn pending')];
+            return $pending;
         }
         if (!empty($s['error'])) {
-            return ['waiting', $this->i18n('asn failed')];
+            return ['waiting', $this->i18n('asn failed'), []];
         }
-        if (!$enabled && empty($s['active'])) {
-            return ['off', ''];
+        if (!$enabled) {
+            return empty($s['active']) ? ['off', '', []] : $pending;
         }
-        if (($s['updated'] ?? 0) < time() - 120 || ($s['requested'] ?? []) !== ($enabled ? $numbers : [])
+        if (($s['updated'] ?? 0) < time() - 120 || ($s['requested'] ?? []) !== $numbers || !is_array($s['active'] ?? null)
             || inet_pton($s['bridge'] ?? '') !== inet_pton($pac['bridge'] ?? '')) {
-            return ['waiting', $this->i18n('asn pending')];
+            return $pending;
         }
-        if ($id || count($s['failed'] ?? []) === 1) {
-            $number = $id ?: (int) $s['failed'][0];
-            $active = in_array($number, $s['active'] ?? [], true);
-            if (in_array($number, $s['failed'] ?? [], true)) {
-                $reason = in_array($number, $s['empty'] ?? [], true) ? 'asn no announcements' : 'asn fetch failed';
-                $note = $this->i18n($reason) . ' ' . $this->i18n($active ? 'asn cached' : 'asn not covered');
-                return ['waiting', $id ? $note : "AS$number · $note"];
-            }
-            return $active ? ['on', ''] : ['waiting', $this->i18n('asn pending')];
+        // A failed refresh can still leave previously verified prefixes in the firewall.
+        $active = array_filter($numbers, static fn($n) => in_array($n, $s['active'], true));
+        $blocked = $id ? in_array($id, $active, true) : !empty($active);
+        $failed = $s['failed'] ?? [];
+        if ($id) {
+            $failed = in_array($id, $failed, true) ? [$id] : [];
         }
-        if (!empty($s['failed'])) {
-            $failed = implode(', AS', array_map('intval', $s['failed']));
-            return ['waiting', $this->i18n('asn stale') . " AS$failed"];
+        $note = '';
+        if (count($failed) === 1) {
+            $number = (int) $failed[0];
+            $reason = in_array($number, $s['empty'] ?? [], true) ? 'asn no announcements' : 'asn fetch failed';
+            $coverage = in_array($number, $active, true) ? 'asn cached' : 'asn not covered';
+            $note = ($id ? '' : "AS$number · ") . $this->i18n($reason) . ' ' . $this->i18n($coverage);
+        } elseif ($failed) {
+            $note = $this->i18n('asn stale') . ' AS' . implode(', AS', array_map('intval', $failed));
         }
-        return $enabled && ($s['active'] ?? []) === $numbers
-            ? ['on', ''] : ['waiting', $this->i18n('asn pending')];
+        return [$blocked ? 'on' : 'off', $note, $active];
     }
 
     public function asnMenu(string $action = '', int $id = 0, int $page = 0): void
@@ -84,8 +86,20 @@ trait BotAsn
             $this->asnStats($pac, $id, $page);
             return;
         }
-        [$color, $note] = $this->asnStatus($pac);
-        $text = 'ASN Block ' . $this->i18n($color) . "\n\n" . $this->i18n('asn help');
+        [$color, $note, $active] = $this->asnStatus($pac);
+        $text = 'ASN Block ' . $this->i18n($color);
+        if ($numbers) {
+            $columns = [[], []];
+            foreach ($numbers as $index => $number) {
+                $light = $this->i18n(in_array($number, $active, true) ? 'on' : 'off');
+                $columns[$index % 2][] = "$light AS$number";
+            }
+            if (count($numbers) % 2) {
+                $columns[1][] = '';
+            }
+            $text .= "\n\n<code>" . $this->alignColumns($columns) . '</code>';
+        }
+        $text .= "\n\n" . $this->i18n('asn help');
         if (!$numbers) {
             $text .= "\n\n" . $this->i18n('asn empty');
         }
