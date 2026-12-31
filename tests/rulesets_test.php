@@ -296,12 +296,14 @@ $b->respond($s . "\n" . $m);
 $b->tap('choose', 'proxy');
 $b->tap('field', 'seconds');
 $b->respond('90m');
+check('MRS editor has no manual type switch', !preg_grep('~^/rs behavior ~', array_keys($b->buttons)));
 $b->tap('save');
 $both = $list();
 $entry = reset($both);
 check('both links in one message with a custom interval', $entry['seconds'] === 5400 && count($entry['links']) === 2);
 check('normal PROXY uses original providers with no downloads or restart', $b->calls === $fetches
     && $b->profile('cl', $uid)['rule-providers']['Video']['url'] === $m);
+check('GeoSite MRS uses domain', $b->profile('cl', $uid)['rule-providers']['Video']['behavior'] === 'domain');
 $providers = $b->addClashRuleSet(['rule-providers' => ['Video' => ['url' => 'custom']], 'rules' => [], 'add-rule-providers' => true]);
 $sing = $b->addRuleSet(['rules' => [['outbound' => 'proxy', 'addruleset' => true]], 'rule_set' => [['tag' => 'Video']]]);
 check('custom template names are preserved', $providers['rule-providers']['Video']['url'] === 'custom'
@@ -343,6 +345,14 @@ $b->tap('step', 'exit');
 $b->tap('choose', 'block');
 $b->tap('save');
 check('client-only BLOCK', $happ($uid)['BlockSites'] === ['geosite:youtube']);
+$b->tap('open');
+$b->tap('unlink', 'srs');
+$b->tap('field', 'mrs');
+$b->respond('https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geoip/telegram.mrs');
+$click('/rs behavior ' . $_SESSION['ruleDraft'][0]);
+$b->tap('save');
+check('old button cannot override automatic GeoIP type',
+    $b->profile('cl', $uid)['rule-providers']['New name']['behavior'] === 'ipcidr');
 
 // Add apps to a card with no URLs, then to a card with both formats.
 $b->deleteYes('rulessetlist');

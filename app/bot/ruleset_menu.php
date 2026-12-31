@@ -303,9 +303,6 @@ trait BotRuleSetMenu
                     $text[] = $this->i18n('rs app access');
                 }
             }
-            if (isset($card['links']['mrs']) && !$this->serverTarget($card['target'])) {
-                $rows[] = [$button('MRS · ' . $card['behavior'], 'behavior')];
-            }
             $time = $card['seconds'] % 3600 ? $card['seconds'] . 's' : ($card['seconds'] / 3600) . 'h';
             $line = [$button($this->rsExitLabel($target, $nodes ?? []), 'step', 'exit')];
             if ($card['links']) {
@@ -367,8 +364,6 @@ trait BotRuleSetMenu
             $draft['step'] = 'edit';
         } elseif ($action === 'unlink' && (count($card['links']) > 1 || !empty($card['process']) || !empty($card['package']))) {
             unset($card['links'][$arg]);
-        } elseif ($action === 'behavior') {
-            $card['behavior'] = $card['behavior'] === 'domain' ? 'ipcidr' : 'domain';
         } elseif ($action === 'save' && $draft['step'] === 'edit') {
             $list = $next = $this->getPacConf()['rulessetlist'] ?? [];
             $id = $draft['key'];
