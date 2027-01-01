@@ -13,8 +13,8 @@ const inventory = (revision, names, xray = 'running') => ({
 
 async function openPage(lang, ui = {}) {
     const element = () => ({
-        files: [], children: [], classList: {toggle(key, value) { this[key] = value; }}, reset() {},
-        focus() {}, select() {}, showModal() { this.open = true; }, close() { this.open = false; },
+        value: '', files: [], children: [], classList: {toggle(key, value) { this[key] = value; }},
+        focus() {}, showModal() { this.open = true; }, close() { this.open = false; },
         append(child) { this.children.push(child); },
         replaceChildren(fragment) { this.children = fragment.children; },
     });
@@ -23,6 +23,7 @@ async function openPage(lang, ui = {}) {
         if (!elements.has(key)) elements.set(key, element());
         return elements.get(key);
     };
+    get('form').reset = () => { get('source').value = ''; get('file').files = []; };
     const replies = [inventory('r0', [])], sent = [];
     const app = {
         URLSearchParams, AbortController,
@@ -50,7 +51,7 @@ async function openPage(lang, ui = {}) {
         sent.length = 0;
         replies.push(...responses);
         if (action === 'add') get('alias').value = name;
-        if (action === 'add' || action === 'replace') get('source').value = 'test import';
+        if (action === 'add' || action === 'edit') get('source').value = 'test import';
         await app.request(action, name);
         assert.deepEqual(sent.map(r => r.action), responses.map((_, i) => i ? 'list' : action));
         assert.equal(sent[0].revision, revision);
@@ -65,50 +66,92 @@ async function openPage(lang, ui = {}) {
     };
 }
 
-test('one optional flag before a valid alias and no other emoji', () => {
+test('the name field accepts a flag anywhere, keeping the 12 character alias limit', async () => {
+    const ui = {};
+    await openPage('en', ui);
+    const {get, sent, replies} = ui;
     const alias = page.match(/<input id="alias"[^>]+>/)[0];
-    const pattern = new RegExp('^(?:' + alias.match(/pattern="([^"]+)"/)[1] + ')$', 'u');
-    assert.ok('🇩🇪 West_123-ABC'.length <= Number(alias.match(/maxlength="(\d+)"/)[1]));
-    for (const value of ['West_123-ABC', '🇩🇪 West_123-ABC', '🇩🇪Frankfurt']) assert.ok(pattern.test(value));
-    for (const value of ['🎈 Frankfurt', '🇩🇪', '🇩🇪 🇫🇷 F', '🇫🇷 LongerThan012']) assert.ok(!pattern.test(value));
+    for (const value of ['West_123-ABC', '🇩🇪 West_123-ABC', '🇩🇪Frankfurt', 'DE🇩🇪01', 'West 🇩🇪 _123-ABC', 'Frankfurt 🇩🇪']) {
+        assert.ok(value.length <= Number(alias.match(/maxlength="(\d+)"/)[1]));
+        get('alias').value = value;
+        get('source').value = 'test import';
+        replies.push(inventory('r1', []));
+        await get('form').onsubmit({preventDefault() {}});
+        assert.equal(sent.at(-1).name, value);
+    }
+    const count = sent.length;
+    for (const value of ['🎈 Frankfurt', '🇩🇪', '🇩🇪 🇫🇷 F', '🇫🇷 LongerThan012', 'DE🇩0', '1🇩🇪A']) {
+        get('alias').value = value;
+        get('source').value = 'test import';
+        await get('form').onsubmit({preventDefault() {}});
+        assert.equal(sent.length, count);
+        assert.equal(get('status').classList.error, true);
+    }
 });
 
-test('change or clear an in-use flag without submitting the open replacement form', async () => {
+test('edit the flag in the name field of an active node without a separate button or new credentials', async () => {
     const ui = {};
     const run = await openPage('en', ui);
     const {get, sent, replies} = ui;
-    const node = (revision, flag) => ({revision, nodes:[{name:'Frankfurt', protocol:'vless', flag, used:true}]});
-    await run('add', '🇩🇪 Frankfurt', 'r0', [node('r1', '🇩🇪')], ['🇩🇪 Frankfurt'], 'Node saved. Xray startup was not confirmed');
+    const node = (revision, label) => ({revision, nodes:[{name:'Frankfurt', protocol:'vless', label, used:true}]});
+    await run('add', '🇩🇪 Frankfurt', 'r0', [{...node('r1', '🇩🇪 Frankfurt'), xray:'running'}], ['🇩🇪 Frankfurt'], 'Node saved');
     assert.equal(sent[0].name, '🇩🇪 Frankfurt');
     const actions = () => get('nodes').children[0].children.at(-1).children;
-    assert.deepEqual(actions().map(button => button.textContent), ['Replace', 'Flag']);
-    actions()[0].onclick();
-    get('source').value = 'unsaved configuration';
-    for (const [before, flag, revision, next, display] of [
-        ['🇩🇪','🇫🇷','r1','r2','🇫🇷 Frankfurt'], ['🇫🇷','','r2','r3','Frankfurt'],
+    assert.deepEqual(actions().map(button => button.textContent), ['Edit']);
+    for (const [before, revision, next, display] of [
+        ['🇩🇪 Frankfurt','r1','r2','Frankfurt 🇫🇷'], ['Frankfurt 🇫🇷','r2','r3','Frank🇩🇪furt'],
+        ['Frank🇩🇪furt','r3','r4','Frankfurt'], ['Frankfurt','r4','r5','🇩🇪Frankfurt'],
     ]) {
-        actions()[1].onclick();
-        assert.equal(get('flag').value, before);
-        get('flag').value = flag;
-        replies.push(node(next, flag || undefined));
-        get('flagForm').onsubmit({preventDefault() {}});
-        await new Promise(resolve => setImmediate(resolve));
-        assert.equal(get('flagDialog').open, false);
-        assert.deepEqual(sent.at(-1), {action:'flag', name:'Frankfurt', input:flag, revision, initData:'test'});
+        actions()[0].onclick();
+        assert.equal(get('alias').value, before);
+        assert.ok(!get('alias').readOnly);
+        assert.equal(get('source').required, false);
+        assert.equal(get('save').textContent, 'Save');
+        get('alias').value = display;
+        replies.push(node(next, display === 'Frankfurt' ? undefined : display));
+        await get('form').onsubmit({preventDefault() {}});
+        assert.ok(!get('dialog').open);
+        assert.deepEqual(sent.at(-1), {action:'edit', name:display, input:'', revision, initData:'test'});
         assert.equal(get('nodes').children[0].children[0].textContent, display + ' · VLESS');
-        assert.equal(get('heading').textContent, 'Replace · ' + display);
-        assert.equal(get('source').value, 'unsaved configuration');
-        assert.equal(get('status').textContent, flag ? 'Flag saved' : 'Flag removed');
+        assert.equal(get('source').required, true);
+        assert.equal(get('status').textContent, 'Node saved');
     }
-    actions()[1].onclick();
-    get('flagCancel').onclick();
-    assert.equal(sent.length, 3);
+    actions()[0].onclick();
+    get('alias').value = '🇳🇱 Amsterdam';
+    await get('form').onsubmit({preventDefault() {}});
+    assert.equal(get('status').classList.error, true);
+    get('cancel').onclick();
+    assert.equal(sent.length, 5);
+});
+
+test('changing both the label and connection takes one confirmed write', async () => {
+    const ui = {};
+    const run = await openPage('ru', ui);
+    const {get, sent, replies} = ui;
+    await run('add', 'de', 'r0', [inventory('r1', ['de'])], ['de'], 'Нода сохранена');
+    const actions = get('nodes').children[0].children.at(-1).children;
+    assert.deepEqual(actions.map(button => button.textContent), ['Изменить', 'Удалить']);
+    actions[0].onclick();
+    get('alias').value = 'de 🇩🇪';
+    get('source').value = 'new import';
+    get('form').onsubmit({preventDefault() {}});
+    assert.ok(get('dialog').open);
+    assert.equal(sent.length, 1);
+    const updated = inventory('r2', ['de']);
+    updated.nodes[0].label = 'de 🇩🇪';
+    replies.push(updated);
+    get('yes').onclick();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(sent.length, 2);
+    assert.deepEqual(sent[1], {action:'edit', name:'de 🇩🇪', input:'new import', revision:'r1', initData:'test'});
+    assert.equal(get('source').value, '');
+    assert.equal(get('status').textContent, 'Нода сохранена');
 });
 
 test('confirmed changes use the returned list and revision, with warnings only for startup problems', async () => {
     const run = await openPage('ru');
     await run('add', 'de', 'r0', [inventory('r1', ['de'])], ['de'], 'Нода сохранена');
-    await run('replace', 'de', 'r1', [inventory('r2', ['de'], 'idle')], ['de'], 'Нода сохранена');
+    await run('edit', 'de', 'r1', [inventory('r2', ['de'], 'idle')], ['de'], 'Нода сохранена');
     await run('remove', 'de', 'r2', [inventory('r3', [])], [], 'Нода удалена');
     await run('add', 'it', 'r3', [inventory('r4', ['it'], 'blocked')], ['it'],
         'Нода сохранена. Xray не запустился: запуск заблокирован сетевым фильтром');
@@ -121,7 +164,7 @@ test('stale or lost replies cause one read and no second write or success messag
         {alias:'de', source:'test import', error:true});
     await run('add', 'de', 'r1', [{error:'stale'}, inventory('r2', ['de'])], ['de'],
         'List refreshed. A node with this name already exists.', {alias:'', source:'', error:false});
-    await run('replace', 'de', 'r2', [null, inventory('r3', ['de'])], ['de'],
+    await run('edit', 'de', 'r2', [null, inventory('r3', ['de'])], ['de'],
         'List refreshed. The operation could not be confirmed.');
     await run('remove', 'de', 'r3', [{error:'offline'}, {revision:'bad', nodes:[null]}], ['de'],
         'Could not refresh the node list.');

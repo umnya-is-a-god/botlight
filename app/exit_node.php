@@ -31,7 +31,7 @@ try {
     }
     if ($cmd === 'exit-list') {
         foreach ($result['nodes'] as $item) {
-            echo $item['name'], ' ', $item['protocol'], isset($item['flag']) ? ' ' . $item['flag'] : '', PHP_EOL;
+            echo $item['name'], ' ', $item['protocol'], isset($item['label']) ? ' ' . $item['label'] : '', PHP_EOL;
         }
     } elseif ($cmd === 'exit-flag') {
         echo $input === '' ? "Flag removed.\n" : "Flag saved.\n";

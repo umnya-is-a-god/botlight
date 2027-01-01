@@ -13,7 +13,7 @@ class ExitManager extends Bot
     private function inventory(array $xr): array
     {
         $nodes = $this->exitNodes($xr);
-        $flags = array_intersect_key($this->getState()['exitFlags'] ?? [], $nodes);
+        $labels = $this->exitNodeLabels($xr);
         $items = [];
         foreach ($nodes as $tag => $node) {
             $item = [
@@ -21,25 +21,30 @@ class ExitManager extends Bot
                 'protocol' => $node['protocol'],
                 'used' => $this->exitInUse($xr, $tag),
             ];
-            if (isset($flags[$tag])) {
-                $item['flag'] = $flags[$tag];
+            if ($labels[$tag] !== $item['name']) {
+                $item['label'] = $labels[$tag];
             }
             $items[] = $item;
         }
         // Reject stale edits, including replacement under the same name.
-        return ['nodes' => $items, 'revision' => hash_hmac('sha256', json_encode([$nodes, $flags]), $this->key)];
+        return ['nodes' => $items, 'revision' => hash_hmac('sha256', json_encode([$nodes, $labels]), $this->key)];
     }
 
-    private function setExitFlag(string $tag, string $flag): void
+    private function setExitLabel(string $tag, string $label): void
     {
-        if (($this->getState()['exitFlags'][$tag] ?? '') === $flag) {
+        $state = $this->getState();
+        if ($label === substr($tag, 5)) {
+            $label = '';
+        }
+        if (!isset($state['exitFlags'][$tag]) && ($state['exitLabels'][$tag] ?? '') === $label) {
             return;
         }
-        $this->updateState(static function ($state) use ($tag, $flag) {
-            if ($flag === '') {
-                unset($state['exitFlags'][$tag]);
+        $this->updateState(static function ($state) use ($tag, $label) {
+            unset($state['exitFlags'][$tag]);
+            if ($label === '') {
+                unset($state['exitLabels'][$tag]);
             } else {
-                $state['exitFlags'][$tag] = $flag;
+                $state['exitLabels'][$tag] = $label;
             }
             return $state;
         });
@@ -50,27 +55,31 @@ class ExitManager extends Bot
         if ($action === 'list') {
             return $this->inventory($this->getXray());
         }
-        $flag = '';
-        if ($action === 'add' && preg_match('/^(' . self::FLAG . ') ?/u', $name, $match)) {
-            $flag = $match[1];
-            $name = substr($name, strlen($match[0]));
+        $label = '';
+        if ($action === 'add' || $action === 'edit') {
+            // Preserve the typed label. Xray and all assignments use the plain alias.
+            $label = trim($name, ' ');
+            $name = preg_replace('/ ?' . self::FLAG . ' ?/u', '', $label, 1) ?? '';
+            if ($action === 'edit' && $input === '') {
+                $action = 'flag';
+            }
         } elseif ($action === 'flag') {
             if ($input !== '' && !preg_match('/^' . self::FLAG . '$/uD', $input)) {
                 return ['error' => 'invalid'];
             }
-            $flag = $input;
+            $label = $input === '' ? '' : "$input $name";
         }
-        if (!in_array($action, ['add', 'replace', 'remove', 'flag'], true)
+        if (!in_array($action, ['add', 'edit', 'replace', 'remove', 'flag'], true)
             || !$this->validExitName($name)) {
             return ['error' => 'invalid'];
         }
         try {
-            $node = in_array($action, ['add', 'replace'], true) ? $this->parseExit($name, $input) : null;
+            $node = in_array($action, ['add', 'edit', 'replace'], true) ? $this->parseExit($name, $input) : null;
         } catch (InvalidArgumentException|ValueError $e) {
             return ['error' => 'invalid'];
         }
         $tag = "node-$name";
-        return $this->withXrayLock(function () use ($action, $tag, $node, $revision, $flag) {
+        return $this->withXrayLock(function () use ($action, $tag, $node, $revision, $label) {
             $xr = $this->getXray();
             if ($revision !== null && !hash_equals($this->inventory($xr)['revision'], $revision)) {
                 return ['error' => 'stale'];
@@ -80,7 +89,7 @@ class ExitManager extends Bot
                 return ['error' => $action === 'add' ? 'duplicate' : 'missing'];
             }
             if ($action === 'flag') {
-                $this->setExitFlag($tag, $flag);
+                $this->setExitLabel($tag, $label);
                 return $this->inventory($xr);
             }
             if ($action === 'remove') {
@@ -96,7 +105,7 @@ class ExitManager extends Bot
                 return ['error' => 'failed'];
             }
             if ($action !== 'replace') {
-                $this->setExitFlag($tag, $flag);
+                $this->setExitLabel($tag, $label);
             }
             return $this->inventory($this->getXray()) + ['xray' => $this->xrayState];
         });
@@ -115,7 +124,7 @@ class ExitManager extends Bot
                 return ['error' => 'invalid'];
             }
         }
-        if (($request['action'] ?? '') === 'flag' && !isset($request['input'])) {
+        if (in_array($request['action'] ?? '', ['edit', 'flag'], true) && !isset($request['input'])) {
             return ['error' => 'invalid'];
         }
         return $this->executeExit($request['action'] ?? '', $request['name'] ?? '', $request['input'] ?? '', $request['revision'] ?? '');

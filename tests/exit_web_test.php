@@ -54,11 +54,11 @@ check('remove idle exit', $b->webExit($remove)['nodes'] === []);
 $mixed = ['name' => 'West_123-ABC', 'revision' => $list['revision']] + $add;
 $added = $b->webExit($mixed);
 check('mixed-case name survives import and listing', ($added['nodes'][0]['name'] ?? '') === $mixed['name']);
-foreach (['1Invalid', 'Bad name', 'Bad/name', 'LongerThan012', 'Bad,name', '🇩🇪', '🇩🇪🇫🇷 West', '🚀 West', 'West🇦🇹'] as $name) {
+foreach (['1Invalid', 'Bad name', 'Bad/name', 'LongerThan012', 'Bad,name', '🇩🇪', '🇩🇪🇫🇷 West', '🚀 West', 'West🇦', 'W🇩🇪est🇦🇹', '🇩🇪1W'] as $name) {
     check("reject invalid name $name", $b->webExit(['name' => $name] + $mixed) === ['error' => 'invalid']);
 }
 $flagged = $b->webExit(['name' => '🇩🇪 Frankfurt', 'revision' => $added['revision']] + $add);
-check('flag is display-only on add', $flagged['nodes'][1] === ['name' => 'Frankfurt', 'protocol' => 'vless', 'used' => false, 'flag' => '🇩🇪']
+check('flag is display-only on add', $flagged['nodes'][1] === ['name' => 'Frankfurt', 'protocol' => 'vless', 'used' => false, 'label' => '🇩🇪 Frankfurt']
     && isset($b->exitNodes($b->xr)['node-Frankfurt']) && !str_contains(serialize($b->xr), '🇩🇪'));
 check('country does not disambiguate a duplicate', $b->webExit(['name' => '🇫🇷Frankfurt', 'revision' => $flagged['revision']] + $add) === ['error' => 'duplicate']);
 $b->xr['exitDefault'] = 'node-Frankfurt';
@@ -72,14 +72,38 @@ foreach (['🇩', '🇩🇪🇦🇹', 'DE', '🇩🇪 ', '⭐'] as $symbol) {
     check('reject invalid flag ' . $symbol, $b->webExit(['input' => $symbol] + $change) === ['error' => 'invalid']);
 }
 $changed = $b->webExit(['input' => '🇳🇱'] + $change);
-check('in-use flag changes without restart or keys', $changed['nodes'][1]['flag'] === '🇳🇱' && $changed['nodes'][1]['used']
+check('in-use flag changes without restart or keys', $changed['nodes'][1]['label'] === '🇳🇱 Frankfurt' && $changed['nodes'][1]['used']
     && $b->xr === $before && $b->restarts === $starts && !isset($changed['xray']));
 check('stale flag change rejected', $b->webExit(['input' => ''] + $change) === ['error' => 'stale']);
 $blank = $b->webExit(['input' => '', 'revision' => $changed['revision']] + $change);
-check('explicit clear on active node keeps all assignments', !isset($blank['nodes'][1]['flag']) && $b->xr === $before && $b->restarts === $starts);
+check('explicit clear on active node keeps all assignments', !isset($blank['nodes'][1]['label']) && $b->xr === $before && $b->restarts === $starts);
+$b->state['exitFlags']['node-Frankfurt'] = '🇩🇪';
+$current = $b->webExit($owner + ['action' => 'list']);
+check('2.24 flag preserved on upgrade', $current['nodes'][1]['label'] === '🇩🇪 Frankfurt');
+$edit = $owner + ['action' => 'edit', 'name' => 'Frankfurt 🇦🇹', 'revision' => $current['revision']];
+check('missing edit input does not change the label', $b->webExit($edit) === ['error' => 'invalid']);
+check('invalid replacement does not change the label', $b->webExit(['input' => 'invalid'] + $edit) === ['error' => 'invalid']);
+foreach (['Frankfurt 🇦🇹', 'Frank🇩🇪furt', 'Frank 🇳🇱 furt', '🇩🇪Frankfurt', 'Frankfurt'] as $display) {
+    $current = $b->webExit(['input' => '', 'name' => $display, 'revision' => $current['revision']] + $edit);
+    check('edit inline without a restart or reassignment ' . $display, ($current['nodes'][1]['label'] ?? $current['nodes'][1]['name']) === $display
+        && $current['nodes'][1]['name'] === 'Frankfurt' && $current['nodes'][1]['used'] && !isset($current['xray'])
+        && $b->xr === $before && $b->restarts === $starts);
+}
+check('old edit rejected after removing the flag', $b->webExit(['input' => ''] + $edit) === ['error' => 'stale']);
+check('removing the inline flag clears both formats', empty($b->state['exitFlags']) && empty($b->state['exitLabels']));
 $marked = $b->webExit(['name' => $mixed['name'], 'input' => '🇫🇷', 'revision' => $blank['revision']] + $change);
 $replaced = $b->webExit(['action' => 'replace', 'input' => $url(), 'revision' => $marked['revision']] + $mixed);
-check('replace keeps flag on existing 12 character name', ($replaced['nodes'][0]['flag'] ?? '') === '🇫🇷');
-$removed = $b->webExit(['action' => 'remove', 'name' => $mixed['name'], 'revision' => $replaced['revision']] + $owner);
-check('removed node leaves no flag and preserves other state', count($removed['nodes']) === 1 && empty($b->state['exitFlags']) && $b->state['lastCheck'] === 42);
+check('replace keeps flag on existing 12 character name', ($replaced['nodes'][0]['label'] ?? '') === '🇫🇷 West_123-ABC');
+$starts = $b->restarts;
+$both = $b->webExit(['action' => 'edit', 'name' => 'West 🇫🇷 _123-ABC', 'input' => $url(), 'revision' => $replaced['revision']] + $owner);
+check('connection and flag can change in one save', $both['nodes'][0]['label'] === 'West 🇫🇷 _123-ABC'
+    && $b->restarts === $starts + 1 && isset($b->exitNodes($b->xr)['node-West_123-ABC']));
+$removed = $b->webExit(['action' => 'remove', 'name' => $mixed['name'], 'revision' => $both['revision']] + $owner);
+check('removed node leaves no label and preserves other state', count($removed['nodes']) === 1 && empty($b->state['exitLabels']) && $b->state['lastCheck'] === 42);
+foreach (['DE🇩🇪01', 'DE01🇩🇪', 'DE01 🇩🇪'] as $display) {
+    $created = $b->webExit(['name' => $display, 'revision' => $removed['revision']] + $add);
+    check('add preserves flag placement ' . $display, $created['nodes'][1]['label'] === $display
+        && $created['nodes'][1]['name'] === 'DE01' && isset($b->exitNodes($b->xr)['node-DE01']));
+    $removed = $b->webExit(['action' => 'remove', 'name' => 'DE01', 'revision' => $created['revision']] + $owner);
+}
 done();

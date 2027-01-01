@@ -38,7 +38,6 @@ small{display:block;color:var(--hint);margin-top:3px}
 #status{overflow-wrap:anywhere;font-weight:600;color:var(--accent)}
 dialog{max-width:min(90%,420px);border:1px solid var(--line);background:var(--card);color:inherit;border-radius:16px}
 dialog::backdrop{background:#0007}
-dialog form{margin:0;padding:0;border:none}
 </style>
 </head>
 <body>
@@ -49,7 +48,7 @@ dialog form{margin:0;padding:0;border:none}
 <form autocomplete="off">
 <h2 id="heading"></h2>
 <label for="alias" id="nameLabel"></label>
-<input id="alias" placeholder="🇩🇪 Frankfurt" maxlength="17" pattern="(?:[\u{1F1E6}-\u{1F1FF}]{2} ?)?[A-Za-z][A-Za-z0-9_\-]{0,11}" required autocapitalize="none" spellcheck="false">
+<input id="alias" placeholder="Frankfurt 🇩🇪" maxlength="18" required autocapitalize="none" spellcheck="false">
 <small id="hint"></small>
 <label id="sourceLabel" for="source"></label>
 <textarea id="source" rows="3" maxlength="32768" autocapitalize="none" spellcheck="false" autocorrect="off" placeholder="vless://…" required></textarea>
@@ -61,32 +60,22 @@ dialog form{margin:0;padding:0;border:none}
 <section><h2 id="listTitle"></h2><div id="nodes"></div></section>
 </main>
 <dialog><h2 id="question"></h2><p id="warning"></p><div class="actions"><button id="no"></button><button id="yes" class="danger"></button></div></dialog>
-<dialog id="flagDialog" aria-labelledby="flagTitle">
-<form id="flagForm" autocomplete="off">
-<h2 id="flagTitle"></h2>
-<label for="flag" id="flagLabel"></label>
-<input id="flag" placeholder="🇩🇪" pattern="[\u{1F1E6}-\u{1F1FF}]{2}" aria-describedby="flagHint" spellcheck="false" autofocus>
-<small id="flagHint"></small>
-<div class="actions"><button type="button" id="flagCancel"></button><button type="submit" class="primary" id="flagSave"></button></div>
-</form>
-</dialog>
 <script nonce="<?= $nonce ?>">
 'use strict';
 const text = (en, ru) => document.documentElement.lang === 'ru' ? ru : en;
 const byId = id => document.getElementById(id);
 const form = document.querySelector('form'), main = document.querySelector('main'), dialog = document.querySelector('dialog');
 const alias = byId('alias'), source = byId('source'), file = byId('file');
-const flagDialog = byId('flagDialog'), flagInput = byId('flag');
-const flagButton = text('Flag', 'Флаг');
-const plainName = name => name.replace(/^[\u{1F1E6}-\u{1F1FF}]{2} ?/u, '');
+const plainName = name => name.replace(/ ?[\u{1F1E6}-\u{1F1FF}]{2} ?/u, '');
 const launch = new URLSearchParams(location.hash.slice(1));
 const initData = launch.get('tgWebAppData');
 const add = text('Add node', 'Добавить ноду'), replace = text('Replace', 'Заменить'), remove = text('Remove', 'Удалить');
+const editLabel = text('Edit', 'Изменить');
 const errors = {
     denied: text('Open this screen from the main administrator’s private chat.', 'Откройте экран из личного чата главного администратора с ботом.'),
     invalid: text('Check the name and VLESS link or single-peer WireGuard profile.', 'Проверьте имя и ссылку VLESS или профиль WireGuard с одним пиром.'),
     used: text('Reassign the node before removal.', 'Сначала снимите назначения этой ноды.'),
-    duplicate: text('Name already taken. Use Replace.', 'Имя занято. Используйте «Заменить».'),
+    duplicate: text('Name already taken. Use Edit.', 'Имя занято. Используйте «Изменить».'),
     missing: text('Node not found.', 'Нода не найдена.'),
     refresh: text('Could not refresh the node list.', 'Не удалось обновить список нод.'),
     failed: text('Could not apply the configuration.', 'Не удалось применить настройки.')
@@ -95,45 +84,31 @@ const refresh = byId('refresh');
 refresh.textContent = text('Refresh list', 'Обновить список');
 refresh.onclick = () => request('list');
 byId('nameLabel').textContent = text('Node name', 'Имя ноды');
-byId('hint').textContent = text('Start with a letter. Use up to 12 characters (A–Z, a–z, 0–9, _ or -). You can put a country flag before the name.', 'Начните имя с латинской буквы. До 12 знаков (A–Z, a–z, 0–9, _ и -). Перед именем можно поставить флаг страны.');
-byId('flagLabel').textContent = text('Country flag', 'Флаг страны');
-byId('flagHint').textContent = text('Enter one flag emoji or clear the field to remove it. Connections stay active.', 'Вставьте один флаг или очистите поле, чтобы убрать его. Подключения сохранятся.');
-byId('flagCancel').textContent = text('Cancel', 'Отмена');
-byId('flagSave').textContent = text('Save', 'Сохранить');
-byId('flagCancel').onclick = () => flagDialog.close();
+const nameHint = text('Use up to 12 characters (A–Z, a–z, 0–9, _ or -), starting with a letter. Add one country flag anywhere.', 'До 12 знаков (A–Z, a–z, 0–9, _ и -), первый — буква. Флаг страны можно поставить в любом месте.');
 byId('sourceLabel').textContent = text('VLESS link or WireGuard profile', 'Ссылка VLESS или профиль WireGuard');
 byId('fileLabel').textContent = text('Or choose a .conf file', 'Или выберите файл .conf');
 byId('listTitle').textContent = text('Saved nodes', 'Сохранённые ноды');
-byId('notice').textContent = text('Saving may interrupt active connections. Assign the exit in Vless. Names used in domain or subnet rules appear in subscriptions.', 'При сохранении активные соединения могут прерваться. Назначьте выход в Vless. Имена нод из правил для доменов и подсетей видны в подписках.');
+byId('notice').textContent = text('Adding or replacing a connection may interrupt active sessions. Assign the exit in Vless. Names used in domain or subnet rules appear in subscriptions.', 'Добавление или замена подключения может прервать активные соединения. Назначьте выход в Vless. Имена нод из правил для доменов и подсетей видны в подписках.');
 byId('cancel').textContent = byId('no').textContent = text('Cancel', 'Отмена');
-let revision = '', editing = '', pending = false;
+let revision = '', editing = '', originalName = '', pending = false;
 // Keep only the name if the automatic list refresh failed after an add.
 let refreshAddName = '';
 function setStatus(message, error = false) {
     byId('status').textContent = message;
     byId('status').classList.toggle('error', error);
 }
-function edit(name = '', flag = '') {
+function edit(name = '', display = name) {
     refreshAddName = '';
     form.reset();
-    source.required = true;
+    source.required = !name;
     editing = name;
-    alias.value = flag ? flag + ' ' + name : name;
-    alias.readOnly = !!name;
-    byId('heading').textContent = name ? replace + ' · ' + alias.value : add;
-    byId('save').textContent = name ? replace : add;
+    originalName = alias.value = display;
+    byId('heading').textContent = name ? editLabel + ' · ' + name : add;
+    byId('hint').textContent = name
+        ? text('Add, move or remove the flag. Leave the other fields empty to keep the current connection.', 'Добавьте, переместите или удалите флаг. Оставьте остальные поля пустыми, чтобы сохранить текущее подключение.')
+        : nameHint;
+    byId('save').textContent = name ? text('Save', 'Сохранить') : add;
     byId('cancel').hidden = !name;
-}
-function editFlag(name, flag) {
-    byId('flagTitle').textContent = flagButton + ' · ' + name;
-    flagInput.value = flag;
-    byId('flagForm').onsubmit = event => {
-        event.preventDefault();
-        flagDialog.close();
-        request('flag', name, flagInput.value);
-    };
-    flagDialog.showModal();
-    flagInput.select();
 }
 function showListedAdd(name) {
     edit();
@@ -150,14 +125,10 @@ function confirmAction(label, name, apply) {
 function showInventory({nodes, revision: nextRevision}) {
     const list = document.createDocumentFragment();
     if (!nodes.length) list.append(text('No nodes yet', 'Нод пока нет'));
-    for (const {name, protocol, used, flag = ''} of nodes) {
+    for (const {name, protocol, used, label: display = name} of nodes) {
         const row = document.createElement('div'), label = document.createElement('strong');
         row.className = 'node';
-        const display = flag ? flag + ' ' + name : name;
-        if (editing === name) {
-            alias.value = display;
-            byId('heading').textContent = replace + ' · ' + display;
-        }
+        if (editing === name) originalName = alias.value = display;
         label.textContent = display + ' · ' + (protocol === 'vless' ? 'VLESS' : 'WireGuard');
         row.append(label);
         if (used) {
@@ -168,13 +139,9 @@ function showInventory({nodes, revision: nextRevision}) {
         const actions = document.createElement('div');
         actions.className = 'actions';
         const change = document.createElement('button');
-        change.textContent = replace;
-        change.onclick = () => { edit(name, flag); source.focus(); window.scrollTo(0,0); };
+        change.textContent = editLabel;
+        change.onclick = () => { edit(name, display); alias.focus(); window.scrollTo(0,0); };
         actions.append(change);
-        const badge = document.createElement('button');
-        badge.textContent = flagButton;
-        badge.onclick = () => editFlag(name, flag);
-        actions.append(badge);
         if (!used) {
             const del = document.createElement('button');
             del.className = 'danger';
@@ -203,7 +170,7 @@ async function post(action, {name, input, timeout = 50000} = {}) {
         if (result?.error) return result;
         if (response.ok && typeof result?.revision === 'string' && result.revision &&
             Array.isArray(result.nodes) && result.nodes.every(node => typeof node?.name === 'string' &&
-                (node.flag === undefined || typeof node.flag === 'string') &&
+                (node.label === undefined || typeof node.label === 'string') &&
                 ['vless', 'wireguard'].includes(node.protocol) && typeof node.used === 'boolean')) {
             return result;
         }
@@ -250,7 +217,7 @@ function showSuccess(action, state) {
         : text('Xray startup was not confirmed', 'Запуск Xray не подтверждён');
     setStatus(message + '. ' + warning, true);
 }
-async function request(action, name = '', flag = '') {
+async function request(action, name = '') {
     if (pending) return;
     if (!initData) return setStatus(errors.denied, true);
     pending = true;
@@ -258,7 +225,7 @@ async function request(action, name = '', flag = '') {
     refresh.hidden = true;
     setStatus(action === 'list' ? '…' : text('Applying…', 'Применяю…'));
     window.scrollTo(0,0);
-    let keepInput = action === 'list' || action === 'flag';
+    let keepInput = action === 'list';
     try {
         if (action === 'list') {
             const nodes = await readList();
@@ -270,8 +237,8 @@ async function request(action, name = '', flag = '') {
             return;
         }
         refreshAddName = '';
-        let input = action === 'flag' ? flag : '';
-        if (action === 'add' || action === 'replace') {
+        let input = '';
+        if (action === 'add' || (action === 'edit' && (file.files.length || source.value.trim()))) {
             const selected = file.files[0];
             if (selected && selected.size > 32768) return setStatus(errors.invalid, true);
             input = selected ? await selected.text().catch(() => '') : source.value.trim();
@@ -309,27 +276,34 @@ async function request(action, name = '', flag = '') {
             return setStatus(errors[result.error] || errors.failed, true);
         }
         showInventory(result);
-        if (action === 'flag') {
-            return setStatus(flag ? text('Flag saved', 'Флаг сохранён') : text('Flag removed', 'Флаг удалён'));
-        }
         edit();
+        if (action === 'edit' && !input) return setStatus(text('Node saved', 'Нода сохранена'));
         showSuccess(action, result.xray);
     } finally {
         if (!keepInput) {
             source.value = file.value = '';
-            source.required = true;
+            source.required = !editing;
         }
         pending = main.inert = false;
     }
 }
-file.onchange = () => { source.required = !file.files.length; if (file.files.length) source.value = ''; };
-source.oninput = () => { file.value = ''; source.required = true; };
+file.onchange = () => { source.required = !editing && !file.files.length; if (file.files.length) source.value = ''; };
+source.oninput = () => { file.value = ''; source.required = !editing; };
 byId('cancel').onclick = () => edit();
 byId('no').onclick = () => dialog.close();
 form.onsubmit = e => {
     e.preventDefault();
-    if (editing) confirmAction(replace, alias.value, () => request('replace', editing));
-    else request('add', alias.value);
+    const display = alias.value.trim(), name = plainName(display);
+    if (!/^[A-Za-z][A-Za-z0-9_-]{0,11}$/.test(name)) return setStatus(nameHint, true);
+    if (!editing) return request('add', display);
+    if (name !== editing) return setStatus(text('Keep the original name “' + editing + '”.', 'Оставьте исходное имя «' + editing + '».'), true);
+    if (file.files.length || source.value.trim()) {
+        confirmAction(replace, display, () => request('edit', display));
+    } else if (display !== originalName) {
+        return request('edit', display);
+    } else {
+        setStatus(text('No changes to save.', 'Нет изменений для сохранения.'));
+    }
 };
 window.addEventListener('pagehide', () => edit());
 const ready = JSON.stringify({eventType:'web_app_ready', eventData:{}});

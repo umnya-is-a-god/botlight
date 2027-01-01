@@ -5,12 +5,14 @@ trait BotExitMenu
     private const EXIT_RULES_PER_PAGE = 10;
 
     // Flags are for display only. All callbacks and routes keep the ASCII tag.
-    private function exitNodeLabels(array $xr): array
+    protected function exitNodeLabels(array $xr): array
     {
-        $flags = $this->getState()['exitFlags'] ?? [];
+        $state = $this->getState();
         $labels = [];
         foreach ($this->exitNodes($xr) as $tag => $node) {
-            $labels[$tag] = (isset($flags[$tag]) ? $flags[$tag] . ' ' : '') . substr($tag, 5);
+            // Version 2.24 stored only a leading flag.
+            $prefix = isset($state['exitFlags'][$tag]) ? $state['exitFlags'][$tag] . ' ' : '';
+            $labels[$tag] = $state['exitLabels'][$tag] ?? $prefix . substr($tag, 5);
         }
         return $labels;
     }
