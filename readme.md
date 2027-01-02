@@ -1,6 +1,6 @@
 # lightweightbot
 
-Telegram-бот для своего VPN-сервера: облегчённая версия [mercurykd/vpnbot](https://github.com/mercurykd/vpnbot).
+Telegram-бот для своего VPN-сервера: доработанная под потребности версия [mercurykd/vpnbot](https://github.com/mercurykd/vpnbot).
 
 ## Протоколы
 
