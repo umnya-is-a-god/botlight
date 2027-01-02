@@ -8,7 +8,7 @@ if (!isset($bot) || !$bot->web) {
 $nonce = base64_encode(random_bytes(18));
 header('Content-Type: text/html; charset=utf-8');
 header('Referrer-Policy: no-referrer');
-header("Content-Security-Policy: default-src 'none'; script-src 'nonce-$nonce'; style-src 'nonce-$nonce'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors https://web.telegram.org https://*.telegram.org");
+header("Content-Security-Policy: default-src 'none'; script-src 'nonce-$nonce'; style-src 'nonce-$nonce'; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors https://web.telegram.org https://*.telegram.org");
 ?>
 <!doctype html>
 <html lang="<?= $bot->language === 'ru' ? 'ru' : 'en' ?>">
@@ -17,10 +17,12 @@ header("Content-Security-Policy: default-src 'none'; script-src 'nonce-$nonce'; 
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title><?= htmlspecialchars($bot->i18n('exit nodes')) ?></title>
 <style nonce="<?= $nonce ?>">
+/* Windows WebView can display flag emoji as two letters. See TwemojiCountryFlags.LICENSE.txt. */
+@font-face{font-family:ExitFlags;src:url("TwemojiCountryFlags.woff2") format("woff2");font-display:swap;unicode-range:U+1F1E6-1F1FF}
 :root{color-scheme:light dark;--bg:#eff3f8;--card:#fff;--line:#d5dfeb;--ink:#17283c;--hint:#516478;--accent:#1266b5;--red:#b52230}
 @media(prefers-color-scheme:dark){:root{--bg:#101b28;--card:#1b2b3c;--line:#35485d;--ink:#eff6fc;--hint:#afc3d6;--accent:#65baff;--red:#ff9396}}
 *{box-sizing:border-box}
-body{max-width:560px;margin:0 auto;padding:18px 16px calc(28px + env(safe-area-inset-bottom));background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,sans-serif}
+body{max-width:560px;margin:0 auto;padding:18px 16px calc(28px + env(safe-area-inset-bottom));background:var(--bg);color:var(--ink);font:15px/1.45 ExitFlags,system-ui,sans-serif}
 h1{font-size:24px;margin:0}h2{font-size:18px;margin:0 0 12px}
 p{margin:6px 0 12px;color:var(--hint);font-size:14px}
 section,form{padding:16px;border:1px solid var(--line);border-radius:16px;background:var(--card);margin-top:14px}
@@ -91,19 +93,19 @@ byId('listTitle').textContent = text('Saved nodes', 'Сохранённые но
 byId('notice').textContent = text('Adding or replacing a connection may interrupt active sessions. Assign the exit in Vless. Names used in domain or subnet rules appear in subscriptions.', 'Добавление или замена подключения может прервать активные соединения. Назначьте выход в Vless. Имена нод из правил для доменов и подсетей видны в подписках.');
 byId('cancel').textContent = byId('no').textContent = text('Cancel', 'Отмена');
 let revision = '', editing = '', originalName = '', pending = false;
-// Keep only the name if the automatic list refresh failed after an add.
-let refreshAddName = '';
+// A manual refresh can finish checking a lost reply. Never retain the link or file here.
+let unconfirmed = null;
 function setStatus(message, error = false) {
     byId('status').textContent = message;
     byId('status').classList.toggle('error', error);
 }
 function edit(name = '', display = name) {
-    refreshAddName = '';
+    unconfirmed = null;
     form.reset();
     source.required = !name;
     editing = name;
     originalName = alias.value = display;
-    byId('heading').textContent = name ? editLabel + ' · ' + name : add;
+    byId('heading').textContent = name ? editLabel + ' · ' + display : add;
     byId('hint').textContent = name
         ? text('Add, move or remove the flag. Leave the other fields empty to keep the current connection.', 'Добавьте, переместите или удалите флаг. Оставьте остальные поля пустыми, чтобы сохранить текущее подключение.')
         : nameHint;
@@ -157,13 +159,13 @@ function showInventory({nodes, revision: nextRevision}) {
     main.hidden = false;
     refresh.hidden = true;
 }
-async function post(action, {name, input, timeout = 50000} = {}) {
+async function post(action, {name, input, operation, timeout = 50000} = {}) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeout);
     try {
         const response = await fetch(location.pathname, {
             method:'POST', headers:{'Content-Type':'application/json'}, redirect:'error', credentials:'omit', cache:'no-store',
-            signal:controller.signal, body:JSON.stringify({action, name, input, revision, initData})
+            signal:controller.signal, body:JSON.stringify({action, name, input, revision, operation, initData})
         });
         if (response.status === 401 || response.status === 403) return {error:'denied'};
         const result = await response.json();
@@ -184,9 +186,9 @@ async function post(action, {name, input, timeout = 50000} = {}) {
 }
 // A lost write reply and the first read can both hit the same outage.
 // Retry only reads, within one time budget, without resending the import.
-async function readList(recover = false) {
+async function readList(recover = false, operation) {
     const deadline = Date.now() + 20000;
-    const read = () => post('list', {timeout: recover ? Math.min(6000, deadline - Date.now()) : 50000});
+    const read = () => post('list', {operation, timeout: recover ? Math.min(6000, deadline - Date.now()) : 50000});
     let result = await read();
     if (recover) {
         for (const delay of [500, 1500, 3000, 5000, 6000]) {
@@ -207,15 +209,27 @@ async function readList(recover = false) {
     showInventory(result);
     if (editing && !result.nodes.some(node => node.name === editing)) edit();
     setStatus('');
-    return result.nodes;
+    return result;
 }
-function showSuccess(action, state) {
+function showSuccess({action, labelOnly}, state) {
+    edit();
     const message = action === 'remove' ? text('Node removed', 'Нода удалена') : text('Node saved', 'Нода сохранена');
-    if (state === 'running' || state === 'idle') return setStatus(message);
+    if (labelOnly || state === 'running' || state === 'idle') return setStatus(message);
     const warning = state === 'blocked'
         ? text('Xray failed to start: blocked by the firewall', 'Xray не запустился: запуск заблокирован сетевым фильтром')
         : text('Xray startup was not confirmed', 'Запуск Xray не подтверждён');
     setStatus(message + '. ' + warning, true);
+}
+function reconcile(change, result) {
+    if (result.confirmed === change.operation) return showSuccess(change, result.xray);
+    const {action, name} = change;
+    const present = result.nodes.some(node => node.name === plainName(name));
+    if (action === 'add' && present) return showListedAdd(name);
+    if (action === 'remove') {
+        if (!present) return setStatus(text('List refreshed. No node named “' + name + '” is listed.', 'Список обновлён. Ноды «' + name + '» в нём нет.'));
+        return setStatus(text('Removal not confirmed. “' + name + '” is still listed.', 'Удаление не подтверждено. Нода «' + name + '» осталась в списке.'), true);
+    }
+    setStatus(text('List refreshed. The operation could not be confirmed.', 'Список обновлён. Результат операции не подтверждён.'), true);
 }
 async function request(action, name = '') {
     if (pending) return;
@@ -228,15 +242,15 @@ async function request(action, name = '') {
     let keepInput = action === 'list';
     try {
         if (action === 'list') {
-            const nodes = await readList();
-            if (nodes && refreshAddName) {
-                if (alias.value === refreshAddName && !source.value && !file.files.length &&
-                    nodes.some(node => node.name === plainName(refreshAddName))) showListedAdd(refreshAddName);
-                refreshAddName = '';
+            const change = unconfirmed;
+            const result = await readList(false, change?.operation);
+            if (result && change) {
+                unconfirmed = null;
+                reconcile(change, result);
             }
             return;
         }
-        refreshAddName = '';
+        unconfirmed = null;
         let input = '';
         if (action === 'add' || (action === 'edit' && (file.files.length || source.value.trim()))) {
             const selected = file.files[0];
@@ -244,25 +258,20 @@ async function request(action, name = '') {
             input = selected ? await selected.text().catch(() => '') : source.value.trim();
             if (!input) return setStatus(errors.invalid, true);
         }
-        const result = await post(action, {name, input});
+        const operation = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
+        const change = {action, name, operation, labelOnly: action === 'edit' && !input};
+        const result = await post(action, {name, input, operation});
         if (result.error === 'stale' || result.error === 'offline') {
             setStatus(text('Refreshing the node list…', 'Обновляю список нод…'));
-            const nodes = await readList(true);
-            if (!nodes) {
-                if (action === 'add' && !refresh.hidden) refreshAddName = name;
+            const offline = result.error === 'offline';
+            const latest = await readList(true, offline ? operation : undefined);
+            if (!latest) {
+                if (offline && !refresh.hidden) unconfirmed = change;
                 return;
             }
-            const present = nodes.some(node => node.name === plainName(name));
-            if (result.error === 'offline') {
-                if (action === 'add' && present) return showListedAdd(name);
-                if (action === 'remove') {
-                    if (!present) return setStatus(text('List refreshed. No node named “' + name + '” is listed.', 'Список обновлён. Ноды «' + name + '» в нём нет.'));
-                    return setStatus(text('Removal not confirmed. “' + name + '” is still listed.', 'Удаление не подтверждено. Нода «' + name + '» осталась в списке.'), true);
-                }
-                return setStatus(text('List refreshed. The operation could not be confirmed.', 'Список обновлён. Результат операции не подтверждён.'), true);
-            }
+            if (offline) return reconcile(change, latest);
             if (action === 'add') {
-                if (present) {
+                if (latest.nodes.some(node => node.name === plainName(name))) {
                     edit();
                     return setStatus(text('List refreshed. A node with this name already exists.', 'Список обновлён. Нода с таким именем уже есть.'));
                 }
@@ -276,9 +285,7 @@ async function request(action, name = '') {
             return setStatus(errors[result.error] || errors.failed, true);
         }
         showInventory(result);
-        edit();
-        if (action === 'edit' && !input) return setStatus(text('Node saved', 'Нода сохранена'));
-        showSuccess(action, result.xray);
+        showSuccess(change, result.xray);
     } finally {
         if (!keepInput) {
             source.value = file.value = '';
@@ -287,6 +294,7 @@ async function request(action, name = '') {
         pending = main.inert = false;
     }
 }
+form.oninput = () => { unconfirmed = null; };
 file.onchange = () => { source.required = !editing && !file.files.length; if (file.files.length) source.value = ''; };
 source.oninput = () => { file.value = ''; source.required = !editing; };
 byId('cancel').onclick = () => edit();

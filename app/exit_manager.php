@@ -111,7 +111,7 @@ class ExitManager extends Bot
         });
     }
 
-    public function webExit(#[SensitiveParameter] array $request): array
+    public function webExit(#[SensitiveParameter] array $request, ?array &$lastWrite = null): array
     {
         // Recheck the signed identity against the current owner, independently of FPM.
         $owner = $this->adminConfig()['admin'][0] ?? 0;
@@ -119,14 +119,32 @@ class ExitManager extends Bot
         if (!webapp_admin($ws, $request['initData'] ?? null)) {
             return ['error' => 'denied'];
         }
-        foreach (['action', 'name', 'input', 'revision'] as $field) {
+        foreach (['action', 'name', 'input', 'revision', 'operation'] as $field) {
             if (!is_string($request[$field] ?? '')) {
                 return ['error' => 'invalid'];
             }
         }
-        if (in_array($request['action'] ?? '', ['edit', 'flag'], true) && !isset($request['input'])) {
+        $action = $request['action'] ?? '';
+        $operation = $request['operation'] ?? '';
+        if (($operation !== '' && !preg_match('/^[a-f0-9]{32}$/D', $operation))
+            || (in_array($action, ['edit', 'flag'], true) && !isset($request['input']))) {
             return ['error' => 'invalid'];
         }
-        return $this->executeExit($request['action'] ?? '', $request['name'] ?? '', $request['input'] ?? '', $request['revision'] ?? '');
+        $result = $this->executeExit($action, $request['name'] ?? '', $request['input'] ?? '', $request['revision'] ?? '');
+        if (!isset($result['revision'])) {
+            return $result;
+        }
+        // Keep only the receipt in worker memory. Never retain the import or Telegram data.
+        if ($action !== 'list') {
+            $lastWrite = $operation === '' ? null : [
+                'operation' => $operation, 'revision' => $result['revision'], 'xray' => $result['xray'] ?? null,
+            ];
+        } elseif ($lastWrite && $lastWrite['operation'] === $operation && $lastWrite['revision'] === $result['revision']) {
+            $result['confirmed'] = $operation;
+            if (isset($lastWrite['xray'])) {
+                $result['xray'] = $lastWrite['xray'];
+            }
+        }
+        return $result;
     }
 }

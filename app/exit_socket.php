@@ -13,6 +13,8 @@ function exit_serve(): void
     if (!$server || !chgrp(EXIT_SOCKET, 'botadmin') || !chmod(EXIT_SOCKET, 0660)) {
         throw new RuntimeException('Cannot initialize exit socket');
     }
+    // This worker processes writes and follow-up reads serially, even across an Xray restart.
+    $lastWrite = null;
     while ($client = @stream_socket_accept($server, -1)) {
         stream_set_timeout($client, 4);
         try {
@@ -21,7 +23,7 @@ function exit_serve(): void
                 throw new RuntimeException();
             }
             $request = json_decode($line, true, 6, JSON_THROW_ON_ERROR);
-            $result = (new ExitManager(bot_config()['key'], []))->webExit($request);
+            $result = (new ExitManager(bot_config()['key'], []))->webExit($request, $lastWrite);
         } catch (Throwable $e) {
             $result = ['error' => 'failed'];
         }

@@ -106,4 +106,31 @@ foreach (['DE🇩🇪01', 'DE01🇩🇪', 'DE01 🇩🇪'] as $display) {
         && $created['nodes'][1]['name'] === 'DE01' && isset($b->exitNodes($b->xr)['node-DE01']));
     $removed = $b->webExit(['action' => 'remove', 'name' => 'DE01', 'revision' => $created['revision']] + $owner);
 }
+// The socket worker creates a new manager for every request. Only the receipt survives.
+$receipt = null;
+$operation = bin2hex(random_bytes(16));
+$save = $owner + ['action' => 'edit', 'name' => 'Frankfurt', 'input' => $url(), 'revision' => $removed['revision'], 'operation' => $operation];
+$read = $owner + ['action' => 'list', 'operation' => $operation];
+$saved = $b->webExit($save, $receipt);
+check('receipt contains no credentials or user data', $receipt === [
+    'operation' => $operation, 'revision' => $saved['revision'], 'xray' => 'unknown',
+]);
+$reader = new TestExitManager($token, []);
+$reader->xr = $b->xr;
+$reader->state = $b->state;
+$again = $reader->webExit($read, $receipt);
+check('lost edit reply recovers with original startup status and no restart',
+    ($again['confirmed'] ?? null) === $operation && ($again['xray'] ?? null) === $saved['xray']
+    && $again['revision'] === $saved['revision'] && $again['nodes'] === $saved['nodes'] && $reader->restarts === 0);
+check('plain list does not expose a receipt', !isset($reader->webExit($owner + ['action' => 'list'], $receipt)['confirmed']));
+check('only owner can check an operation', $reader->webExit(['initData' => $sign(2)] + $read, $receipt) === ['error' => 'denied']);
+check('unrelated request is not confirmed', !isset($reader->webExit(['operation' => bin2hex(random_bytes(16))] + $read, $receipt)['confirmed']));
+check('invalid operation ID is rejected before applying', $reader->webExit(['operation' => 'bad', 'revision' => $saved['revision']] + $save, $receipt)
+    === ['error' => 'invalid'] && $reader->restarts === 0);
+$reader->webExit(['action' => 'replace', 'input' => $url(), 'revision' => $saved['revision']] + $save);
+check('replacing credentials under the same name invalidates the previous receipt',
+    !isset($reader->webExit($read, $receipt)['confirmed']));
+$bad = ['operation' => bin2hex(random_bytes(16)), 'input' => 'invalid'] + $save;
+check('rejected operation is never confirmed', $reader->webExit($bad, $receipt) === ['error' => 'invalid']
+    && !isset($reader->webExit(['operation' => $bad['operation']] + $read, $receipt)['confirmed']));
 done();

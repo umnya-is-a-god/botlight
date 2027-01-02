@@ -26,7 +26,7 @@ async function openPage(lang, ui = {}) {
     get('form').reset = () => { get('source').value = ''; get('file').files = []; };
     const replies = [inventory('r0', [])], sent = [];
     const app = {
-        URLSearchParams, AbortController,
+        URLSearchParams, AbortController, crypto: require('node:crypto').webcrypto,
         // Run retry delays on the next tick. A completed fetch cancels its timeout.
         setTimeout: fn => setImmediate(fn), clearTimeout: clearImmediate,
         location: {hash: '#tgWebAppData=test', pathname: '/exits'},
@@ -35,7 +35,8 @@ async function openPage(lang, ui = {}) {
         addEventListener() {}, scrollTo() {},
         async fetch(url, options) {
             sent.push(JSON.parse(options.body));
-            const result = replies.shift();
+            const reply = replies.shift();
+            const result = typeof reply === 'function' ? reply(sent.at(-1)) : reply;
             if (!result) throw new Error('Connection lost');
             return {ok: true, json: async () => result};
         },
@@ -103,6 +104,7 @@ test('edit the flag in the name field of an active node without a separate butto
         ['Frank🇩🇪furt','r3','r4','Frankfurt'], ['Frankfurt','r4','r5','🇩🇪Frankfurt'],
     ]) {
         actions()[0].onclick();
+        assert.equal(get('heading').textContent, 'Edit · ' + before);
         assert.equal(get('alias').value, before);
         assert.ok(!get('alias').readOnly);
         assert.equal(get('source').required, false);
@@ -111,7 +113,9 @@ test('edit the flag in the name field of an active node without a separate butto
         replies.push(node(next, display === 'Frankfurt' ? undefined : display));
         await get('form').onsubmit({preventDefault() {}});
         assert.ok(!get('dialog').open);
-        assert.deepEqual(sent.at(-1), {action:'edit', name:display, input:'', revision, initData:'test'});
+        const {operation, ...body} = sent.at(-1);
+        assert.match(operation, /^[0-9a-f]{32}$/);
+        assert.deepEqual(body, {action:'edit', name:display, input:'', revision, initData:'test'});
         assert.equal(get('nodes').children[0].children[0].textContent, display + ' · VLESS');
         assert.equal(get('source').required, true);
         assert.equal(get('status').textContent, 'Node saved');
@@ -143,7 +147,9 @@ test('changing both the label and connection takes one confirmed write', async (
     get('yes').onclick();
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(sent.length, 2);
-    assert.deepEqual(sent[1], {action:'edit', name:'de 🇩🇪', input:'new import', revision:'r1', initData:'test'});
+    const {operation, ...body} = sent[1];
+    assert.match(operation, /^[0-9a-f]{32}$/);
+    assert.deepEqual(body, {action:'edit', name:'de 🇩🇪', input:'new import', revision:'r1', initData:'test'});
     assert.equal(get('source').value, '');
     assert.equal(get('status').textContent, 'Нода сохранена');
 });
@@ -158,7 +164,35 @@ test('confirmed changes use the returned list and revision, with warnings only f
     await run('remove', 'it', 'r4', [inventory('r5', [], 'unknown')], [], 'Нода удалена. Запуск Xray не подтверждён');
 });
 
-test('stale or lost replies cause one read and no second write or success message', async () => {
+test('a lost edit reply is confirmed only for the same operation, without another import', async () => {
+    const ui = {};
+    const run = await openPage('en', ui);
+    await run('add', 'de', 'r0', [inventory('r1', ['de'])], ['de'], 'Node saved');
+    const proof = ({operation}) => ({...inventory('r2', ['de']), confirmed:operation});
+    await run('edit', 'de', 'r1', [null, null, proof], ['de'], 'Node saved', {error:false, alias:'', source:''});
+    const [write, ...reads] = ui.sent;
+    assert.match(write.operation, /^[0-9a-f]{32}$/);
+    for (const read of reads) {
+        assert.deepEqual(read, {action:'list', operation:write.operation, revision:'r1', initData:'test'});
+    }
+    await run('edit', 'de', 'r2', [null, {...inventory('r3', ['de']), confirmed:write.operation}], ['de'],
+        'List refreshed. The operation could not be confirmed.', {error:true});
+    assert.notEqual(ui.sent[0].operation, write.operation);
+});
+
+test('a delayed confirmation preserves the startup warning and uses only the operation ID', async () => {
+    const ui = {};
+    const run = await openPage('ru', ui);
+    await run('edit', 'de', 'r0', [null, {error:'failed'}], [], 'Не удалось обновить список нод.', {source:''});
+    const operation = ui.sent[0].operation;
+    await run('list', '', 'r0', [{...inventory('r1', ['de'], 'blocked'), confirmed:operation}], ['de'],
+        'Нода сохранена. Xray не запустился: запуск заблокирован сетевым фильтром', {error:true});
+    assert.deepEqual(ui.sent[0], {action:'list', operation, revision:'r0', initData:'test'});
+    await run('list', '', 'r1', [inventory('r1', ['de'])], ['de'], '');
+    assert.ok(!ui.sent[0].operation);
+});
+
+test('stale or unconfirmed replies cause one read and no second write or success message', async () => {
     const run = await openPage('en');
     await run('add', 'de', 'r0', [{error:'stale'}, inventory('r1', ['it'])], ['it'], 'List refreshed. Node not added',
         {alias:'de', source:'test import', error:true});
@@ -203,7 +237,7 @@ test('outage preserves the last list and revision for manual refresh, denial sto
     const run = await openPage('en');
     await run('add', 'de', 'r0', [inventory('r1', ['de'])], ['de'], 'Node saved');
     assert.equal(await run('remove', 'de', 'r1', Array(7).fill(null), ['de'], 'Could not refresh the node list.'), false);
-    assert.ok(await run('list', '', 'r1', [inventory('r2', [])], [], ''));
+    assert.ok(await run('list', '', 'r1', [inventory('r2', [])], [], 'List refreshed. No node named “de” is listed.'));
     await run('add', 'it', 'r2', [null, null, {error:'denied'}], [],
         'Open this screen from the main administrator’s private chat.');
 });
